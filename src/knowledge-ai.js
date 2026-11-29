@@ -261,7 +261,7 @@ export function clearKnowledgeCache(win, key = null) {
 export function redactAiSecret(text, apiKey = '') {
   let out = String(text ?? '');
   const cleanKey = String(apiKey ?? '').trim();
-  if (cleanKey.length >= 6) {
+  if (cleanKey) {
     out = out.split(cleanKey).join('[已脱敏]');
   }
   out = out.replace(/\b(?:sk-[a-zA-Z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|Bearer\s+[a-zA-Z0-9._-]{12,})\b/gu, '[已脱敏]');
@@ -555,7 +555,7 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
         anonymous,
         onload: res => finish(resolve, { status: Number(res?.status || 0), text: String(res?.responseText ?? ''), channel: 'gm' }),
         onerror: err => {
-          const e = new Error(`GM_xmlhttpRequest 网络错误${err?.error ? `（${err.error}）` : ''}`);
+          const e = new Error('GM_xmlhttpRequest 网络错误');
           e.wdNetwork = true;
           e.wdChannel = 'gm';
           finish(reject, e);
@@ -575,7 +575,7 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
         },
       });
     } catch (err) {
-      const e = new Error(`GM_xmlhttpRequest 调用失败：${err?.message || err}`);
+      const e = new Error('GM_xmlhttpRequest 调用失败');
       e.wdNetwork = true;
       e.wdChannel = 'gm';
       finish(reject, e);
@@ -587,6 +587,12 @@ async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, b
   if (typeof fetchFn !== 'function') {
     const e = new Error('当前环境不支持页面 fetch');
     e.wdNetwork = true;
+    e.wdChannel = 'fetch';
+    throw e;
+  }
+  if (signal?.aborted) {
+    const e = new Error('用户已取消请求');
+    e.wdAborted = true;
     e.wdChannel = 'fetch';
     throw e;
   }
@@ -619,7 +625,7 @@ async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, b
       e.wdChannel = 'fetch';
       throw e;
     }
-    const e = new Error(`页面 fetch 失败（可能是 CORS 拦截或网络不可达）：${err?.message || err}`);
+    const e = new Error('页面 fetch 失败（可能是 CORS 拦截或网络不可达）');
     e.wdNetwork = true;
     e.wdChannel = 'fetch';
     throw e;

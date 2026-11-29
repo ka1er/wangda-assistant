@@ -649,3 +649,125 @@ test('端到端：手工读取与页面诊断明确区分零结果、页面未�
     }
   } finally { f.close(); }
 });
+
+test('端到端：13门「待确认·必修」课程点击「全选待学」「仅选必修」「清空」均同步计数与复选框，0门可选时明确提示', async () => {
+  const f = setup();
+  try {
+    const titles13 = [
+      '目标管理：个人执行力提升',
+      '团队合作：跨部门沟通协作',
+      '职场方法论：问题分析与解决攻略',
+      '心理调适：压力与情绪管理法则',
+      '职业素养：责任与担当修炼',
+      '效率提升：高效时间管理法则',
+      '思维技术：创新思维工具',
+      '沟通表达：高情商职场对话',
+      '项目管理：敏捷推进与风险控盘',
+      '复盘技术：结构化经验沉淀',
+      '商务写作：汇报材料提炼法',
+      '数据思维：业务指标分析实战',
+      '自我驱动：职业成长路线图',
+    ];
+    const renderSubjectCards = (sid, entries) => {
+      f.w.location.hash = `#/study/subject/detail/${sid}`;
+      f.page(
+        `<div class="subject-banner"><div class="title-row"><h3 class="h3">实战专题${sid}</h3></div></div>`
+        + entries.map(([cid, title, statusText, reqText]) =>
+          `<div class="content new"><div class="img course-item"><button id="studyBtns-${cid}" data-resource-id="${cid}" data-section-type="10"></button></div><span class="title">${title}</span>${statusText ? `<span class="study-status">${statusText}</span>` : ''}${reqText ? `<span class="cont-class-type">${reqText}</span>` : ''}</div>`
+        ).join(''),
+      );
+    };
+
+    // 1. 13 courses all without explicit status label -> adapter parses as status='unknown' (待确认), required=true (必修)
+    renderSubjectCards('s13', titles13.map((title, i) => [`c${i + 1}`, title, '', '']));
+    f.panel.open();
+    await f.click('add');
+    await f.click('collect');
+
+    const draftBox = f.root.querySelector('[data-draft]');
+    assert.equal(draftBox.hidden, false);
+    const checkboxes = () => [...draftBox.querySelectorAll('input[type="checkbox"][data-course]')];
+    assert.equal(checkboxes().length, 13);
+    assert.ok([...draftBox.querySelectorAll('.course')].every(el => /待确认 · 必修/u.test(el.textContent)));
+    assert.match(draftBox.textContent, /已选 0\/13 门/u);
+    assert.equal(checkboxes().filter(el => el.checked).length, 0);
+
+    // Click 全选待学 -> 13/13 selected & all checkboxes checked
+    await f.click('select-unfinished-draft');
+    assert.match(draftBox.textContent, /已选 13\/13 门/u);
+    assert.equal(checkboxes().filter(el => el.checked).length, 13);
+    assert.equal(draftBox.querySelector('[data-selection-notice]').hidden, true);
+
+    // Click 清空 -> 0/13 & all checkboxes unchecked
+    await f.click('select-none-draft');
+    assert.match(draftBox.textContent, /已选 0\/13 门/u);
+    assert.equal(checkboxes().filter(el => el.checked).length, 0);
+
+    // Click 仅选必修 -> 13/13 selected & all checkboxes checked
+    await f.click('select-required-draft');
+    assert.match(draftBox.textContent, /已选 13\/13 门/u);
+    assert.equal(checkboxes().filter(el => el.checked).length, 13);
+
+    // Join queue and verify task detail batch buttons too
+    await f.click('add-draft');
+    const taskId = f.c.getState().tasks[0].id;
+    await f.click(`detail-${taskId}`);
+    const detail = f.root.querySelector(`[data-task-detail="${taskId}"]`);
+    const taskChecks = () => [...detail.querySelectorAll('input[type="checkbox"][data-course]')];
+    await f.click(`select-none-${taskId}`);
+    assert.match(detail.textContent, /已选 0\/13 门/u);
+    assert.equal(taskChecks().filter(el => el.checked).length, 0);
+    await f.click(`select-unfinished-${taskId}`);
+    assert.match(detail.textContent, /已选 13\/13 门/u);
+    assert.equal(taskChecks().filter(el => el.checked).length, 13);
+    await f.click(`select-none-${taskId}`);
+    await f.click(`select-required-${taskId}`);
+    assert.match(detail.textContent, /已选 13\/13 门/u);
+    assert.equal(taskChecks().filter(el => el.checked).length, 13);
+
+    // 2. Mixed 13 courses: 10 待确认·必修 + 1 待确认·选修 + 2 已完成·必修
+    renderSubjectCards('s13mix', titles13.map((title, i) => [
+      `m${i + 1}`,
+      title,
+      i >= 11 ? '已完成' : '',
+      i === 10 ? '选修' : '',
+    ]));
+    await f.click('add');
+    await f.click('collect');
+    await f.click('select-unfinished-draft');
+    assert.match(draftBox.textContent, /已选 11\/13 门/u);
+    assert.equal(checkboxes().filter(el => el.checked).length, 11);
+    await f.click('select-required-draft');
+    assert.match(draftBox.textContent, /已选 10\/13 门/u);
+    assert.equal(checkboxes().filter(el => el.checked).length, 10);
+    await f.click('select-none-draft');
+    assert.match(draftBox.textContent, /已选 0\/13 门/u);
+
+    // 3. All completed -> 0 selectable must show explicit feedback (not silent!)
+    renderSubjectCards('s13done', titles13.map((title, i) => [`d${i + 1}`, title, '已完成', '必修']));
+    await f.click('cancel-draft');
+    await f.click('collect');
+    await f.click('select-unfinished-draft');
+    assert.match(draftBox.textContent, /已选 0\/13 门/u);
+    assert.equal(draftBox.querySelector('[data-selection-notice]').hidden, false);
+    assert.match(draftBox.querySelector('[data-selection-notice]').textContent, /全部课程已完成/u);
+    assert.match(f.root.querySelector('.status').textContent, /全部课程已完成/u);
+    await f.click('select-required-draft');
+    assert.match(draftBox.textContent, /已选 0\/13 门/u);
+    assert.equal(draftBox.querySelector('[data-selection-notice]').hidden, false);
+    assert.match(draftBox.querySelector('[data-selection-notice]').textContent, /必修课程均已完成/u);
+
+    // 4. All elective -> clicking 仅选必修 explains why 0 matched
+    renderSubjectCards('sElective', [['e1', '选修一', '', '选修'], ['e2', '选修二', '', '选修']]);
+    await f.click('cancel-draft');
+    await f.click('collect');
+    await f.click('select-required-draft');
+    assert.match(draftBox.textContent, /已选 0\/2 门/u);
+    assert.equal(draftBox.querySelector('[data-selection-notice]').hidden, false);
+    assert.match(draftBox.querySelector('[data-selection-notice]').textContent, /没有必修课程/u);
+    await f.click('cancel-draft');
+    renderSubjectCards('sNew', [['n1', '新课程', '', '选修']]);
+    await f.click('collect');
+    assert.equal(draftBox.querySelector('[data-selection-notice]').hidden, true);
+  } finally { f.close(); }
+});

@@ -83,10 +83,10 @@ test('重试待处理课程只移除指定原因，不清除其他记录', async
   await f.c.retry(id,'a'); assert.deepEqual(f.c.getState().tasks[0].deferred,[]); assert.equal(f.c.getState().currentCourseId,'a'); await f.c.pause();
 });
 
-test('批量选择仅覆盖明确状态的待学项，保留未知和完成项不选', async () => {
+test('批量选择包含待确认的非已完成课程，保留已完成项不选', async () => {
   const f=setup(); f.page({courses:[...f.page().courses,{id:'c',title:'c',status:'unknown',required:true,route:'#/study/course/detail/subject-course/c/6/s'},{id:'d',title:'d',status:'completed',required:true,route:'#/study/course/detail/subject-course/d/6/s'}]});
-  await f.c.collectDraft(); f.c.selectCourses(null,'required'); assert.deepEqual(f.c.getState().draft.courses.map(c=>c.selected),[true,false,false,false]);
-  f.c.selectCourses(null,'unfinished'); assert.deepEqual(f.c.getState().draft.courses.map(c=>c.selected),[true,true,false,false]);
+  await f.c.collectDraft(); f.c.selectCourses(null,'required'); assert.deepEqual(f.c.getState().draft.courses.map(c=>c.selected),[true,false,true,false]);
+  f.c.selectCourses(null,'unfinished'); assert.deepEqual(f.c.getState().draft.courses.map(c=>c.selected),[true,true,true,false]);
   await f.c.addDraft(); const id=f.c.getState().tasks[0].id; await f.c.selectCourses(id,'none'); assert.ok(f.c.getState().tasks[0].courses.every(c=>!c.selected));
 });
 

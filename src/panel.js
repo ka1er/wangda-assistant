@@ -2855,18 +2855,35 @@ export function createPanel(win, controller, version, knowledge = null) {
     filter.addEventListener('input', () => render(controller.getState()));
     const selection = element('p', '', parent); selection.className = 'muted';
     const controls = element('div', '', parent); controls.className = 'buttons';
+    const selectionNotice = element('small', '', parent); selectionNotice.className = 'muted'; selectionNotice.dataset.selectionNotice = ''; selectionNotice.setAttribute('role', 'status'); selectionNotice.hidden = true;
+    const runBatchSelect = async modeName => {
+      const before = controller.getState();
+      const subjectId = taskId === null ? before.draft?.subject?.id : null;
+      const changed = await controller.selectCourses(taskId, modeName);
+      const state = controller.getState();
+      const target = taskId === null ? state.draft : state.tasks.find(entry => entry.id === taskId);
+      if (!changed || !target || (taskId === null && target.subject?.id !== subjectId)) return;
+      const selectedNow = (target.courses || []).filter(course => course.selected && (target.scope !== 'required' || course.required) && (modeName !== 'completed' || course.status === 'completed' || target.done?.includes(course.id))).length;
+      if (modeName !== 'none' && selectedNow === 0) {
+        selectionNotice.textContent = state.message || '当前没有符合条件的可选课程。';
+        selectionNotice.hidden = false;
+      } else {
+        selectionNotice.textContent = '';
+        selectionNotice.hidden = true;
+      }
+    };
     for (const [modeName, caption] of [['unfinished', '全选待学'], ['required', '仅选必修'], ['none', '清空']]) {
-      const btn = button(`select-${modeName}-${scopeId}`, caption, controls, () => controller.selectCourses(taskId, modeName));
+      const btn = button(`select-${modeName}-${scopeId}`, caption, controls, () => runBatchSelect(modeName));
       if (modeName === 'none') btn.className = 'ghost';
     }
     const pending = element('div', '', parent); const completed = element('details', '', parent); completed.dataset.completed = '';
     const summary = element('summary', '已完成课程', completed);
     const completedActions = element('div', '', completed); completedActions.className = 'buttons completed-actions';
-    button(`select-completed-${scopeId}`, '全选已完成', completedActions, () => controller.selectCourses(taskId, 'completed'));
+    button(`select-completed-${scopeId}`, '全选已完成', completedActions, () => runBatchSelect('completed'));
     if (taskId !== null) button(`recheck-${taskId}`, '复查已选', completedActions, () => controller.recheckCompleted(taskId));
     const completeList = element('div', '', completed);
     const noMatches = element('p', '没有匹配的课程。', parent); noMatches.dataset.noMatches = ''; noMatches.className = 'muted';
-    return { pending, completed, summary, completeList, nodes: new Map(), mode, filter, selection, noMatches };
+    return { pending, completed, summary, completeList, nodes: new Map(), mode, filter, selection, selectionNotice, noMatches };
   }
   function updateCourses(view, courses, item = null) {
     const ids = new Set(courses.map(course => course.id));
@@ -2919,6 +2936,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     view.selection.textContent = query && hiddenSelectedCount
       ? `已选 ${selectedCount}/${courses.length} 门（含 ${hiddenSelectedCount} 门未显示）`
       : `已选 ${selectedCount}/${courses.length} 门`;
+    if (selectedCount > 0 && view.selectionNotice) { view.selectionNotice.textContent = ''; view.selectionNotice.hidden = true; }
     view.completed.hidden = completedCount === 0; view.summary.textContent = `已完成课程（${completedCount}）`;
     if (query && matchedCompleted) view.completed.open = true;
     view.noMatches.hidden = visibleCount > 0;
@@ -3036,6 +3054,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     if (state.problem) { const item = state.tasks.find(task => task.id === state.problem.taskId); problemText.textContent = `${item?.subject?.title || item?.target || '专区'} · ${item?.courses.find(course => course.id === state.problem.courseId)?.title || '课程'}\n${state.problem.reason}`; }
     if (state.draft) adding = true;
     else if (draftSubjectId && state.tasks.some(item => item.subject?.id === draftSubjectId)) adding = false;
+    if (draftSubjectId !== (state.draft?.subject.id || null)) { draftCourses.selectionNotice.textContent = ''; draftCourses.selectionNotice.hidden = true; }
     draftSubjectId = state.draft?.subject.id || null;
     queueView.hidden = adding; addView.hidden = !adding; searchBox.hidden = Boolean(state.draft); draftBox.hidden = !state.draft;
     quickBar.hidden = adding;

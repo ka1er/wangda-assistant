@@ -335,12 +335,77 @@ export function createController(options) {
   };
   const selectCourses = (taskId, mode) => {
     if (!['unfinished', 'required', 'none', 'completed'].includes(mode) || !editable()) return false;
+    const isCompletedCourse = (course, item) => course.status === 'completed' || isDone(item, course.id);
     const apply = (courses, item = null) => {
-      for (const course of courses) course.selected = Boolean((mode === 'completed' ? course.selected || course.status === 'completed' || item?.done.includes(course.id) : mode !== 'none' && ['not-started', 'learning'].includes(course.status) && !isDone(item, course.id)) && (mode !== 'required' || course.required) && (item?.scope !== 'required' || course.required));
-      emit(); return true;
+      let selectedCount = 0;
+      let unknownSelected = 0;
+      let completedInScope = 0;
+      for (const course of courses) {
+        const inScope = item?.scope !== 'required' || course.required;
+        const completed = isCompletedCourse(course, item);
+        if (inScope && (course.status === 'completed' || item?.done.includes(course.id))) completedInScope += 1;
+        let nextSelected = false;
+        if (mode === 'none') {
+          nextSelected = false;
+        } else if (mode === 'completed') {
+          nextSelected = Boolean((course.selected || course.status === 'completed' || item?.done.includes(course.id)) && inScope);
+        } else if (mode === 'required') {
+          nextSelected = Boolean(course.required && !completed && inScope);
+        } else {
+          // 'unfinished': treat 'unknown' (待确认) as non-completed selectable course
+          nextSelected = Boolean(!completed && inScope);
+        }
+        course.selected = nextSelected;
+        if (nextSelected) {
+          selectedCount += 1;
+          if (course.status === 'unknown') unknownSelected += 1;
+        }
+      }
+      if (mode === 'none') {
+        message = '已清空当前课程勾选。';
+      } else if (mode === 'completed') {
+        message = completedInScope ? `已勾选 ${completedInScope} 门已完成课程。` : '当前清单中没有已完成课程可选。';
+      } else if (mode === 'required') {
+        if (selectedCount > 0) {
+          message = unknownSelected > 0
+            ? `已选中 ${selectedCount} 门待学必修课程（含 ${unknownSelected} 门待确认课程）。`
+            : `已选中 ${selectedCount} 门待学必修课程。`;
+        } else if (!courses.length) {
+          message = '当前列表暂无课程可选。';
+        } else if (!courses.some(course => course.required)) {
+          message = '当前清单中没有必修课程（全部为选修），未选中任何课程。';
+        } else {
+          message = '没有可选的待学必修课程（当前必修课程均已完成）；如需复查请在「已完成课程」中勾选。';
+        }
+      } else if (selectedCount > 0) {
+        message = unknownSelected > 0
+          ? `已全选 ${selectedCount} 门待学课程（含 ${unknownSelected} 门待确认课程）。`
+          : `已全选 ${selectedCount} 门待学课程。`;
+      } else if (!courses.length) {
+        message = '当前列表暂无课程可选。';
+      } else if (courses.every(course => isCompletedCourse(course, item))) {
+        message = '没有可选的待学课程（当前全部课程已完成）；如需复查请在「已完成课程」中勾选。';
+      } else if (item?.scope === 'required') {
+        message = '当前旧任务仅限必修范围，暂无待学必修课程。';
+      } else {
+        message = '当前没有可选的待学课程。';
+      }
+      return true;
     };
-    if (taskId === null) return draft ? apply(draft.courses) : false;
-    return edit(() => { const item = record?.tasks.find(item => item.id === taskId); return item ? apply(item.courses, item) && persist() : false; });
+    if (taskId === null) {
+      if (!draft) return false;
+      apply(draft.courses);
+      emit();
+      return true;
+    }
+    return edit(() => {
+      const item = record?.tasks.find(entry => entry.id === taskId);
+      if (!item) return false;
+      apply(item.courses, item);
+      if (!persist()) return false;
+      emit();
+      return true;
+    });
   };
   const discardDraft = () => { if (!editable()) return false; draft = null; candidates = []; target = ''; emit(); return true; };
   const addDraft = async () => edit(() => {
