@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         网大助手
 // @namespace    wangda-assistant
-// @version      0.1.0-beta.22
+// @version      0.2.0-beta.1
 // @updateURL    https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js
 // @downloadURL  https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js
-// @description  手动勾选课程、管理多专区任务队列，按平台完成状态连续学习，支持课程知识点导览与导图
+// @description  网大课程 AI 学习助手：字幕导览、强引用问答、自测与可选连续学习队列
 // @match        https://wangda.chinamobile.com/*
 // @run-at       document-idle
 // @noframes
@@ -1602,12 +1602,77 @@ function createController(options) {
   };
   const selectCourses = (taskId, mode) => {
     if (!['unfinished', 'required', 'none', 'completed'].includes(mode) || !editable()) return false;
+    const isCompletedCourse = (course, item) => course.status === 'completed' || isDone(item, course.id);
     const apply = (courses, item = null) => {
-      for (const course of courses) course.selected = Boolean((mode === 'completed' ? course.selected || course.status === 'completed' || item?.done.includes(course.id) : mode !== 'none' && ['not-started', 'learning'].includes(course.status) && !isDone(item, course.id)) && (mode !== 'required' || course.required) && (item?.scope !== 'required' || course.required));
-      emit(); return true;
+      let selectedCount = 0;
+      let unknownSelected = 0;
+      let completedInScope = 0;
+      for (const course of courses) {
+        const inScope = item?.scope !== 'required' || course.required;
+        const completed = isCompletedCourse(course, item);
+        if (inScope && (course.status === 'completed' || item?.done.includes(course.id))) completedInScope += 1;
+        let nextSelected = false;
+        if (mode === 'none') {
+          nextSelected = false;
+        } else if (mode === 'completed') {
+          nextSelected = Boolean((course.selected || course.status === 'completed' || item?.done.includes(course.id)) && inScope);
+        } else if (mode === 'required') {
+          nextSelected = Boolean(course.required && !completed && inScope);
+        } else {
+          // 'unfinished': treat 'unknown' (待确认) as non-completed selectable course
+          nextSelected = Boolean(!completed && inScope);
+        }
+        course.selected = nextSelected;
+        if (nextSelected) {
+          selectedCount += 1;
+          if (course.status === 'unknown') unknownSelected += 1;
+        }
+      }
+      if (mode === 'none') {
+        message = '已清空当前课程勾选。';
+      } else if (mode === 'completed') {
+        message = completedInScope ? `已勾选 ${completedInScope} 门已完成课程。` : '当前清单中没有已完成课程可选。';
+      } else if (mode === 'required') {
+        if (selectedCount > 0) {
+          message = unknownSelected > 0
+            ? `已选中 ${selectedCount} 门待学必修课程（含 ${unknownSelected} 门待确认课程）。`
+            : `已选中 ${selectedCount} 门待学必修课程。`;
+        } else if (!courses.length) {
+          message = '当前列表暂无课程可选。';
+        } else if (!courses.some(course => course.required)) {
+          message = '当前清单中没有必修课程（全部为选修），未选中任何课程。';
+        } else {
+          message = '没有可选的待学必修课程（当前必修课程均已完成）；如需复查请在「已完成课程」中勾选。';
+        }
+      } else if (selectedCount > 0) {
+        message = unknownSelected > 0
+          ? `已全选 ${selectedCount} 门待学课程（含 ${unknownSelected} 门待确认课程）。`
+          : `已全选 ${selectedCount} 门待学课程。`;
+      } else if (!courses.length) {
+        message = '当前列表暂无课程可选。';
+      } else if (courses.every(course => isCompletedCourse(course, item))) {
+        message = '没有可选的待学课程（当前全部课程已完成）；如需复查请在「已完成课程」中勾选。';
+      } else if (item?.scope === 'required') {
+        message = '当前旧任务仅限必修范围，暂无待学必修课程。';
+      } else {
+        message = '当前没有可选的待学课程。';
+      }
+      return true;
     };
-    if (taskId === null) return draft ? apply(draft.courses) : false;
-    return edit(() => { const item = record?.tasks.find(item => item.id === taskId); return item ? apply(item.courses, item) && persist() : false; });
+    if (taskId === null) {
+      if (!draft) return false;
+      apply(draft.courses);
+      emit();
+      return true;
+    }
+    return edit(() => {
+      const item = record?.tasks.find(entry => entry.id === taskId);
+      if (!item) return false;
+      apply(item.courses, item);
+      if (!persist()) return false;
+      emit();
+      return true;
+    });
   };
   const discardDraft = () => { if (!editable()) return false; draft = null; candidates = []; target = ''; emit(); return true; };
   const addDraft = async () => edit(() => {
@@ -7000,7 +7065,7 @@ function saveAiSettings(win, input, options = {}) {
   }
   const keyRes = writeStoredAiApiKey(win, apiKey, options);
   if (!keyRes.ok) {
-    return { ok: false, error: keyRes.error || '写入 API Key 失败，请检查存储权限。' };
+    return { ok: false, error: '写入 API Key 失败，请检查存储权限。' };
   }
   return {
     ok: true,
@@ -7062,7 +7127,7 @@ function clearKnowledgeCache(win, key = null) {
 function redactAiSecret(text, apiKey = '') {
   let out = String(text ?? '');
   const cleanKey = String(apiKey ?? '').trim();
-  if (cleanKey.length >= 6) {
+  if (cleanKey) {
     out = out.split(cleanKey).join('[已脱敏]');
   }
   out = out.replace(/\b(?:sk-[a-zA-Z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|Bearer\s+[a-zA-Z0-9._-]{12,})\b/gu, '[已脱敏]');
@@ -7356,7 +7421,7 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
         anonymous,
         onload: res => finish(resolve, { status: Number(res?.status || 0), text: String(res?.responseText ?? ''), channel: 'gm' }),
         onerror: err => {
-          const e = new Error(`GM_xmlhttpRequest 网络错误${err?.error ? `（${err.error}）` : ''}`);
+          const e = new Error('GM_xmlhttpRequest 网络错误');
           e.wdNetwork = true;
           e.wdChannel = 'gm';
           finish(reject, e);
@@ -7376,7 +7441,7 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
         },
       });
     } catch (err) {
-      const e = new Error(`GM_xmlhttpRequest 调用失败：${err?.message || err}`);
+      const e = new Error('GM_xmlhttpRequest 调用失败');
       e.wdNetwork = true;
       e.wdChannel = 'gm';
       finish(reject, e);
@@ -7388,6 +7453,12 @@ async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, b
   if (typeof fetchFn !== 'function') {
     const e = new Error('当前环境不支持页面 fetch');
     e.wdNetwork = true;
+    e.wdChannel = 'fetch';
+    throw e;
+  }
+  if (signal?.aborted) {
+    const e = new Error('用户已取消请求');
+    e.wdAborted = true;
     e.wdChannel = 'fetch';
     throw e;
   }
@@ -7420,7 +7491,7 @@ async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, b
       e.wdChannel = 'fetch';
       throw e;
     }
-    const e = new Error(`页面 fetch 失败（可能是 CORS 拦截或网络不可达）：${err?.message || err}`);
+    const e = new Error('页面 fetch 失败（可能是 CORS 拦截或网络不可达）');
     e.wdNetwork = true;
     e.wdChannel = 'fetch';
     throw e;
@@ -11322,6 +11393,13 @@ function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
+  let modelsRevision = 0;
+  const invalidateModels = () => {
+    modelsRevision += 1;
+    aiFetchedModels = []; aiFetchedMeta = '';
+    setModelDropdownOpen(false); showAiModelsFeedback({});
+  };
+
   const handleFetchModels = async () => {
     if (aiFetchingModels) return;
     if (typeof kg.fetchModels !== 'function') {
@@ -11329,10 +11407,13 @@ function createPanel(win, controller, version, knowledge = null) {
       return;
     }
     const vals = readAiFormValues();
+    const revision = modelsRevision;
     setFetchModelsLoading(true);
     showAiModelsFeedback({ tone: 'info', title: '正在请求模型列表…', hint: '等待服务商返回，可随时点「取消」中断。' });
     try {
       const res = await kg.fetchModels(vals);
+      const current = readAiFormValues();
+      if (revision !== modelsRevision || ['provider', 'baseUrl', 'apiKey', 'transport'].some(key => vals[key] !== current[key])) return;
       if (res.aborted) {
         showAiModelsFeedback({ tone: 'warn', title: '已取消获取模型', hint: '可稍后重新获取或直接手动填写模型名。' });
         return;
@@ -11361,6 +11442,7 @@ function createPanel(win, controller, version, knowledge = null) {
       });
       try { aiModelSearch.focus(); } catch { /* ignore */ }
     } catch (err) {
+      if (revision !== modelsRevision) return;
       showAiModelsFeedback({
         tone: 'error',
         title: `获取模型异常：${err?.message || err}`,
@@ -11471,10 +11553,7 @@ function createPanel(win, controller, version, knowledge = null) {
         }
       }
     }
-    aiFetchedModels = [];
-    aiFetchedMeta = '';
-    setModelDropdownOpen(false);
-    showAiModelsFeedback({});
+    invalidateModels();
     syncProviderMetaUi();
     syncAiCurrentModelPill();
     renderAiTestPlaceholder();
@@ -11482,6 +11561,7 @@ function createPanel(win, controller, version, knowledge = null) {
   });
 
   aiBaseUrl.addEventListener('input', () => {
+    invalidateModels();
     syncProviderMetaUi();
   });
   aiBaseUrl.addEventListener('change', () => {
@@ -11491,6 +11571,7 @@ function createPanel(win, controller, version, knowledge = null) {
   });
 
   aiApiKey.addEventListener('input', () => {
+    invalidateModels();
     if (!aiTestingConnection) renderAiTestPlaceholder();
   });
   aiApiKey.addEventListener('change', () => {
@@ -11565,6 +11646,7 @@ function createPanel(win, controller, version, knowledge = null) {
   });
 
   aiTransport.addEventListener('change', () => {
+    invalidateModels();
     persistAiSettings('已更新请求通道并保存');
   });
 
@@ -11584,10 +11666,7 @@ function createPanel(win, controller, version, knowledge = null) {
     aiBaseUrl.value = def.baseUrl;
     aiModel.value = def.model;
     aiTransport.value = 'auto';
-    aiFetchedModels = [];
-    aiFetchedMeta = '';
-    setModelDropdownOpen(false);
-    showAiModelsFeedback({});
+    invalidateModels();
     syncProviderMetaUi();
     syncAiCurrentModelPill();
     const res = kg.saveSettings({
@@ -13322,18 +13401,35 @@ function createPanel(win, controller, version, knowledge = null) {
     filter.addEventListener('input', () => render(controller.getState()));
     const selection = element('p', '', parent); selection.className = 'muted';
     const controls = element('div', '', parent); controls.className = 'buttons';
+    const selectionNotice = element('small', '', parent); selectionNotice.className = 'muted'; selectionNotice.dataset.selectionNotice = ''; selectionNotice.setAttribute('role', 'status'); selectionNotice.hidden = true;
+    const runBatchSelect = async modeName => {
+      const before = controller.getState();
+      const subjectId = taskId === null ? before.draft?.subject?.id : null;
+      const changed = await controller.selectCourses(taskId, modeName);
+      const state = controller.getState();
+      const target = taskId === null ? state.draft : state.tasks.find(entry => entry.id === taskId);
+      if (!changed || !target || (taskId === null && target.subject?.id !== subjectId)) return;
+      const selectedNow = (target.courses || []).filter(course => course.selected && (target.scope !== 'required' || course.required) && (modeName !== 'completed' || course.status === 'completed' || target.done?.includes(course.id))).length;
+      if (modeName !== 'none' && selectedNow === 0) {
+        selectionNotice.textContent = state.message || '当前没有符合条件的可选课程。';
+        selectionNotice.hidden = false;
+      } else {
+        selectionNotice.textContent = '';
+        selectionNotice.hidden = true;
+      }
+    };
     for (const [modeName, caption] of [['unfinished', '全选待学'], ['required', '仅选必修'], ['none', '清空']]) {
-      const btn = button(`select-${modeName}-${scopeId}`, caption, controls, () => controller.selectCourses(taskId, modeName));
+      const btn = button(`select-${modeName}-${scopeId}`, caption, controls, () => runBatchSelect(modeName));
       if (modeName === 'none') btn.className = 'ghost';
     }
     const pending = element('div', '', parent); const completed = element('details', '', parent); completed.dataset.completed = '';
     const summary = element('summary', '已完成课程', completed);
     const completedActions = element('div', '', completed); completedActions.className = 'buttons completed-actions';
-    button(`select-completed-${scopeId}`, '全选已完成', completedActions, () => controller.selectCourses(taskId, 'completed'));
+    button(`select-completed-${scopeId}`, '全选已完成', completedActions, () => runBatchSelect('completed'));
     if (taskId !== null) button(`recheck-${taskId}`, '复查已选', completedActions, () => controller.recheckCompleted(taskId));
     const completeList = element('div', '', completed);
     const noMatches = element('p', '没有匹配的课程。', parent); noMatches.dataset.noMatches = ''; noMatches.className = 'muted';
-    return { pending, completed, summary, completeList, nodes: new Map(), mode, filter, selection, noMatches };
+    return { pending, completed, summary, completeList, nodes: new Map(), mode, filter, selection, selectionNotice, noMatches };
   }
   function updateCourses(view, courses, item = null) {
     const ids = new Set(courses.map(course => course.id));
@@ -13386,6 +13482,7 @@ function createPanel(win, controller, version, knowledge = null) {
     view.selection.textContent = query && hiddenSelectedCount
       ? `已选 ${selectedCount}/${courses.length} 门（含 ${hiddenSelectedCount} 门未显示）`
       : `已选 ${selectedCount}/${courses.length} 门`;
+    if (selectedCount > 0 && view.selectionNotice) { view.selectionNotice.textContent = ''; view.selectionNotice.hidden = true; }
     view.completed.hidden = completedCount === 0; view.summary.textContent = `已完成课程（${completedCount}）`;
     if (query && matchedCompleted) view.completed.open = true;
     view.noMatches.hidden = visibleCount > 0;
@@ -13503,6 +13600,7 @@ function createPanel(win, controller, version, knowledge = null) {
     if (state.problem) { const item = state.tasks.find(task => task.id === state.problem.taskId); problemText.textContent = `${item?.subject?.title || item?.target || '专区'} · ${item?.courses.find(course => course.id === state.problem.courseId)?.title || '课程'}\n${state.problem.reason}`; }
     if (state.draft) adding = true;
     else if (draftSubjectId && state.tasks.some(item => item.subject?.id === draftSubjectId)) adding = false;
+    if (draftSubjectId !== (state.draft?.subject.id || null)) { draftCourses.selectionNotice.textContent = ''; draftCourses.selectionNotice.hidden = true; }
     draftSubjectId = state.draft?.subject.id || null;
     queueView.hidden = adding; addView.hidden = !adding; searchBox.hidden = Boolean(state.draft); draftBox.hidden = !state.draft;
     quickBar.hidden = adding;
@@ -13564,7 +13662,7 @@ function createPanel(win, controller, version, knowledge = null) {
 
 
 
-const wdMainVersion = "0.1.0-beta.22";
+const wdMainVersion = "0.2.0-beta.1";
 
 function wdMainBootstrap(win) {
   if (win.location.protocol !== 'https:' || win.location.hostname !== 'wangda.chinamobile.com' || win.top !== win.self) return;

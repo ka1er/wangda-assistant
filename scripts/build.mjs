@@ -13,7 +13,7 @@ const wdBuildMetadata = `// ==UserScript==
 // @version      ${wdBuildPackage.version}
 // @updateURL    https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js
 // @downloadURL  https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js
-// @description  手动勾选课程、管理多专区任务队列，按平台完成状态连续学习，支持课程知识点导览与导图
+// @description  网大课程 AI 学习助手：字幕导览、强引用问答、自测与可选连续学习队列
 // @match        https://wangda.chinamobile.com/*
 // @run-at       document-idle
 // @noframes
