@@ -4,7 +4,7 @@
 
 > 非中移官方工具，与网大平台无关。仅用于个人学习辅助；连续学习与自动重试默认关闭，需要手动开启，不代替人工完成必修课程，不绕过平台规则。请遵守所在单位与平台规定。
 
-当前版本为 **0.2.0-beta.1**，供小范围验证。固定测试版安装地址由 `beta-channel` 提供，实际线上版本以该地址脚本头部 `@version` 为准。自动化测试使用模拟页面，真实账号的全程学习和学时统计尚未完成核验。
+当前版本为 **0.2.0-beta.1**，供小范围验证。稳定线 `main` 与测试线 `beta` 目前同版本，实际线上版本以对应地址脚本头部 `@version` 为准。自动化测试使用模拟页面，真实账号的全程学习和学时统计尚未完成核验。
 
 ## 功能
 
@@ -16,12 +16,17 @@
 
 ## 版本与安装
 
-`main` 为开发主线和默认分支，`beta-channel` 为固定测试版安装与更新通道。从 `main` 地址安装的脚本跟随 `main` 更新，从 `beta-channel` 地址安装的脚本跟随 `beta-channel` 更新。已安装版本可在篡改猴脚本列表或助手面板标题旁查看。
+| 通道 | 安装地址 | 当前版本 |
+|---|---|---|
+| 稳定 | [main](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js) | 0.2.0-beta.1 |
+| 测试 | [beta](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta/dist/wangda-assistant.user.js) | 0.2.0-beta.1 |
+
+`main` 是稳定线，只进验证过的代码；`beta` 是测试线，放还在验证的版本。两边现在同版本，因为 `0.2.0` 还没完成实测；验证通过后 `main` 升 `0.2.0` 正式版，`beta` 继续跑下一个测试版。装了哪个地址就跟哪个分支更新，已安装版本可在篡改猴脚本列表或助手面板标题旁查看。
 
 首次安装：
 
 1. 在 Chrome 或 Edge 中安装 Tampermonkey（篡改猴）。
-2. 打开安装地址，在篡改猴页面确认安装：稳定版用 [main 地址](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js)，测试版用 [beta-channel 地址](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js)。
+2. 打开上表里对应通道的安装地址，在篡改猴页面确认安装。
 3. 如果只显示脚本文本，可以在 Tampermonkey 管理面板添加新脚本，用该地址的全部内容替换编辑器原有内容，保存。
 4. 允许扩展访问 `wangda.chinamobile.com`。若浏览器提示需要“允许用户脚本”或开发者模式，按提示开启。
 5. 打开中移网大，登录后刷新。右下角出现“网大助手”，点击展开。

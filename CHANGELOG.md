@@ -5,7 +5,8 @@
 ## [Unreleased]
 
 ### 变更
-- 构建默认把脚本更新地址指向 `main`，从 `main` 安装的脚本跟随 `main` 自动更新；Beta 包用 `WD_CHANNEL=beta-channel npm run build` 保持原通道。
+- 构建默认把脚本更新地址指向 `main`，从 `main` 安装的脚本跟随 `main` 自动更新；测试包在 `beta` 分支用 `WD_CHANNEL=beta npm run build` 构建。
+- 分发通道收敛为 `main`（稳定）+ `beta`（测试）两条；删除按版本命名的历史分支，README 改为通道表说明。
 
 ## 0.2.0-beta.1 - 2026-11-29
 
