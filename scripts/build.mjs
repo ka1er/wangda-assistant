@@ -1,6 +1,8 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 const wdBuildRoot = new URL('../', import.meta.url);
 const wdBuildPackage = JSON.parse(await readFile(new URL('package.json', wdBuildRoot), 'utf8'));
+const wdBuildChannel = process.env.WD_CHANNEL || 'main';
+const wdBuildUpdateUrl = `https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/${wdBuildChannel}/dist/wangda-assistant.user.js`;
 const wdBuildFiles = ['core', 'adapter', 'queue', 'playback-log', 'controller', 'knowledge-storage', 'knowledge-vtt', 'knowledge-citations', 'knowledge-ai', 'knowledge-tutor', 'knowledge-map', 'panel', 'main'];
 const wdBuildSources = await Promise.all(wdBuildFiles.map(async name => {
   const source = await readFile(new URL(`src/${name}.js`, wdBuildRoot), 'utf8');
@@ -11,8 +13,8 @@ const wdBuildMetadata = `// ==UserScript==
 // @name         网大助手
 // @namespace    wangda-assistant
 // @version      ${wdBuildPackage.version}
-// @updateURL    https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js
-// @downloadURL  https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js
+// @updateURL    ${wdBuildUpdateUrl}
+// @downloadURL  ${wdBuildUpdateUrl}
 // @description  网大课程 AI 学习助手：字幕导览、强引用问答、自测与可选连续学习队列
 // @match        https://wangda.chinamobile.com/*
 // @run-at       document-idle

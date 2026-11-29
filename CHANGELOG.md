@@ -2,6 +2,11 @@
 
 当前版本、安装、更新和回退步骤见 [README](README.md#版本与安装)。
 
+## [Unreleased]
+
+### 变更
+- 构建默认把脚本更新地址指向 `main`，从 `main` 安装的脚本跟随 `main` 自动更新；Beta 包用 `WD_CHANNEL=beta-channel npm run build` 保持原通道。
+
 ## 0.2.0-beta.1 - 2026-11-29
 
 ### 新增

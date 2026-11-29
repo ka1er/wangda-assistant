@@ -16,12 +16,12 @@
 
 ## 版本与安装
 
-`main` 为开发主线和默认分支，`beta-channel` 为固定测试版安装与更新通道。已安装版本可在篡改猴脚本列表或助手面板标题旁查看。
+`main` 为开发主线和默认分支，`beta-channel` 为固定测试版安装与更新通道。从 `main` 地址安装的脚本跟随 `main` 更新，从 `beta-channel` 地址安装的脚本跟随 `beta-channel` 更新。已安装版本可在篡改猴脚本列表或助手面板标题旁查看。
 
 首次安装：
 
 1. 在 Chrome 或 Edge 中安装 Tampermonkey（篡改猴）。
-2. 打开[固定测试版安装地址](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js)，在篡改猴页面确认安装。
+2. 打开安装地址，在篡改猴页面确认安装：稳定版用 [main 地址](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js)，测试版用 [beta-channel 地址](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js)。
 3. 如果只显示脚本文本，可以在 Tampermonkey 管理面板添加新脚本，用该地址的全部内容替换编辑器原有内容，保存。
 4. 允许扩展访问 `wangda.chinamobile.com`。若浏览器提示需要“允许用户脚本”或开发者模式，按提示开启。
 5. 打开中移网大，登录后刷新。右下角出现“网大助手”，点击展开。

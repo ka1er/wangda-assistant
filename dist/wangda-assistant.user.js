@@ -2,8 +2,8 @@
 // @name         网大助手
 // @namespace    wangda-assistant
 // @version      0.2.0-beta.1
-// @updateURL    https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js
-// @downloadURL  https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta-channel/dist/wangda-assistant.user.js
+// @updateURL    https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js
+// @downloadURL  https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js
 // @description  网大课程 AI 学习助手：字幕导览、强引用问答、自测与可选连续学习队列
 // @match        https://wangda.chinamobile.com/*
 // @run-at       document-idle
