@@ -31,7 +31,7 @@ export const WD_CACHE_STORAGE_KEYS = {
   subtitles: 'wangda-assistant.cache.subtitles.v1',
 };
 
-export const WD_ASSET_KINDS = ['qa', 'quiz', 'wrongQuestions', 'mastery', 'reviewPlan', 'notes'];
+export const WD_ASSET_KINDS = ['qa', 'quiz', 'wrongQuestions', 'mastery', 'reviewPlan', 'notes', 'guide'];
 
 export const WD_CACHE_LRU_DEFAULTS = {
   knowledge: {
@@ -359,6 +359,7 @@ function wdKstDefaultAssetData(kind) {
   if (kind === 'mastery') return { sections: {} };
   if (kind === 'reviewPlan') return { schemaVersion: WD_STORAGE_SCHEMA_VERSION, cards: [], schedule: { targetDate: null, dailyGoal: null } };
   if (kind === 'notes') return { sections: {} };
+  if (kind === 'guide') return null;
   return {};
 }
 
@@ -370,6 +371,7 @@ function wdKstCountShardEntries(kind, data) {
   if (kind === 'notes') {
     return Object.values(data.sections || {}).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0);
   }
+  if (kind === 'guide') return Array.isArray(data.tree?.sections) ? data.tree.sections.length : (data.status ? 1 : 0);
   return Object.keys(data).length;
 }
 
@@ -419,7 +421,32 @@ export function writeCourseAssetShard(win, courseId, kind, data, options = {}) {
   const prevCourse = index.courses[cid] || { courseId: cid, shards: [], counts: {}, updatedAt: 0 };
   const shards = Array.from(new Set([...(prevCourse.shards || []), kind]));
   const counts = { ...(prevCourse.counts || {}), [kind]: wdKstCountShardEntries(kind, record.data) };
-  index.courses[cid] = { courseId: cid, shards, counts, updatedAt: now };
+  const nextEntry = {
+    courseId: cid,
+    shards,
+    counts,
+    updatedAt: now,
+    ...(prevCourse.guideMeta ? { guideMeta: prevCourse.guideMeta } : {}),
+  };
+  if (kind === 'guide' && record.data && typeof record.data === 'object') {
+    const d = record.data;
+    nextEntry.guideMeta = {
+      courseId: cid,
+      title: String(d.title || prevCourse.guideMeta?.title || '未命名课程'),
+      subjectId: d.subjectId || prevCourse.guideMeta?.subjectId || null,
+      subjectTitle: String(d.subjectTitle || prevCourse.guideMeta?.subjectTitle || ''),
+      route: String(d.route || prevCourse.guideMeta?.route || ''),
+      status: ['ai', 'local', 'no-subtitle'].includes(d.status) ? d.status : 'local',
+      hasSubtitle: Boolean(d.hasSubtitle),
+      usedAi: Boolean(d.usedAi),
+      fallback: Boolean(d.fallback),
+      sectionCount: Number(d.sectionCount) || 0,
+      captionedSections: Number(d.captionedSections) || 0,
+      updatedAt: now,
+      capturedAt: Number(d.capturedAt) || prevCourse.guideMeta?.capturedAt || now,
+    };
+  }
+  index.courses[cid] = nextEntry;
   wdKstWriteAssetIndex(win, index, options);
 
   // Best-effort async mirror into IndexedDB when available
@@ -432,6 +459,129 @@ export function writeCourseAssetShard(win, courseId, kind, data, options = {}) {
 export function listIndexedCourseIds(win, options = {}) {
   const index = readAssetIndex(win, options);
   return Object.keys(index.courses || {});
+}
+
+function wdKstCompactCourseData(courseData) {
+  if (!courseData || typeof courseData !== 'object') return null;
+  const sections = (Array.isArray(courseData.sections) ? courseData.sections : []).map(sec => ({
+    sectionId: sec.sectionId || null,
+    sectionIndex: sec.sectionIndex || null,
+    chapterTitle: sec.chapterTitle || '',
+    title: sec.title || '课节',
+    active: Boolean(sec.active),
+    hasSubtitle: sec.hasSubtitle !== false,
+    subtitleChecked: Boolean(sec.subtitleChecked),
+    subtitleStatus: sec.subtitleStatus || (sec.hasSubtitle === false ? 'missing' : 'ready'),
+    subtitleReason: sec.subtitleReason || '',
+    source: sec.source || '',
+    segments: Array.isArray(sec.segments) ? sec.segments : (Array.isArray(sec.timeline) ? sec.timeline : []),
+    timeline: Array.isArray(sec.timeline) ? sec.timeline : (Array.isArray(sec.segments) ? sec.segments : []),
+  }));
+  return {
+    courseId: courseData.courseId || null,
+    title: courseData.title || '',
+    activeSectionId: courseData.activeSectionId || sections[0]?.sectionId || null,
+    captionedSections: Number.isFinite(courseData.captionedSections)
+      ? courseData.captionedSections
+      : sections.filter(s => s.hasSubtitle !== false && s.segments.length > 0).length,
+    hasAnySubtitle: typeof courseData.hasAnySubtitle === 'boolean'
+      ? courseData.hasAnySubtitle
+      : sections.some(s => s.hasSubtitle !== false && s.segments.length > 0),
+    skippedNoSubtitleSections: Array.isArray(courseData.skippedNoSubtitleSections) ? courseData.skippedNoSubtitleSections : [],
+    sections,
+  };
+}
+
+export function saveCourseGuideArchive(win, courseId, archive, options = {}) {
+  const cid = wdKstSafeCourseId(courseId);
+  if (!cid || cid === 'unknown' || !archive || typeof archive !== 'object') {
+    return { ok: false, error: '无效的课程导览归档参数' };
+  }
+  const existing = loadCourseGuideArchive(win, cid, options);
+  const incomingTitle = String(archive.title || archive.courseTitle || archive.tree?.courseTitle || '').trim();
+  // Never downgrade an existing AI guide back to a silent local capture unless explicitly forced
+  if (existing && existing.status === 'ai' && archive.status !== 'ai' && options.allowDowngrade !== true) {
+    const mergedMeta = {
+      ...existing,
+      title: incomingTitle || existing.title,
+      subjectId: archive.subjectId || existing.subjectId || null,
+      subjectTitle: archive.subjectTitle || existing.subjectTitle || '',
+      route: archive.route || existing.route || '',
+      updatedAt: Date.now(),
+    };
+    return writeCourseAssetShard(win, cid, 'guide', mergedMeta, options);
+  }
+  const now = Date.now();
+  const compactData = wdKstCompactCourseData(archive.courseData) || existing?.courseData || null;
+  const sections = compactData?.sections || archive.tree?.sections || [];
+  const captionedSections = Number.isFinite(archive.captionedSections)
+    ? archive.captionedSections
+    : (Number.isFinite(compactData?.captionedSections) ? compactData.captionedSections : sections.filter(s => s.hasSubtitle !== false).length);
+  const hasSubtitle = typeof archive.hasSubtitle === 'boolean' ? archive.hasSubtitle : captionedSections > 0;
+  const status = !hasSubtitle
+    ? 'no-subtitle'
+    : (archive.usedAi && !archive.fallback ? 'ai' : (archive.status === 'ai' || archive.usedAi ? 'ai' : 'local'));
+  const payload = {
+    courseId: cid,
+    title: incomingTitle || existing?.title || '课程导览',
+    subjectId: archive.subjectId || existing?.subjectId || null,
+    subjectTitle: String(archive.subjectTitle || existing?.subjectTitle || ''),
+    route: String(archive.route || existing?.route || ''),
+    status,
+    hasSubtitle,
+    usedAi: Boolean(archive.usedAi || status === 'ai'),
+    fallback: Boolean(archive.fallback),
+    failedSections: Array.isArray(archive.failedSections) ? archive.failedSections : [],
+    sectionCount: sections.length,
+    captionedSections,
+    tree: archive.tree || existing?.tree || null,
+    markdown: typeof archive.markdown === 'string' ? archive.markdown : (existing?.markdown || ''),
+    courseData: compactData,
+    estimates: archive.estimates || existing?.estimates || null,
+    provider: archive.provider || existing?.provider || '',
+    model: archive.model || existing?.model || '',
+    channel: archive.channel || existing?.channel || null,
+    cachedAt: Number(archive.cachedAt) || now,
+    capturedAt: Number(existing?.capturedAt) || now,
+    updatedAt: now,
+  };
+  return writeCourseAssetShard(win, cid, 'guide', payload, options);
+}
+
+export function loadCourseGuideArchive(win, courseId, options = {}) {
+  const cid = wdKstSafeCourseId(courseId);
+  if (!cid || cid === 'unknown') return null;
+  const shard = readCourseAssetShard(win, cid, 'guide', options);
+  if (!shard?.data || typeof shard.data !== 'object' || !shard.data.status) return null;
+  return shard.data;
+}
+
+export function getCourseGuideSummary(win, courseId, options = {}) {
+  const cid = wdKstSafeCourseId(courseId);
+  if (!cid || cid === 'unknown') return null;
+  const index = readAssetIndex(win, options);
+  const entry = index.courses?.[cid];
+  if (!entry?.guideMeta) return null;
+  return {
+    ...entry.guideMeta,
+    wrongCount: Number(entry.counts?.wrongQuestions) || 0,
+    quizCount: Number(entry.counts?.quiz) || 0,
+  };
+}
+
+export function listArchivedCourseGuides(win, options = {}) {
+  const index = readAssetIndex(win, options);
+  const list = [];
+  for (const entry of Object.values(index.courses || {})) {
+    if (!entry?.guideMeta) continue;
+    list.push({
+      ...entry.guideMeta,
+      wrongCount: Number(entry.counts?.wrongQuestions) || 0,
+      quizCount: Number(entry.counts?.quiz) || 0,
+    });
+  }
+  list.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  return list;
 }
 
 // High-level User Asset Helpers (Wrong Questions / Mastery / Review Plan / Notes)

@@ -567,8 +567,8 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
     assert.equal(seekCalls.length, 0, '单击引用不得直接跳进度条');
     assert.equal(kpItems[0].dataset.citeHighlighted, 'true');
     assert.equal(verifiedBtn.dataset.citeActive, 'true');
-    const evCard = kpItems[0].querySelector('[data-kg-evidence-card]');
-    assert.ok(evCard, '应原地展开原字幕证据卡片');
+    const evCard = modal.querySelector('[data-kg-margin-evidence] [data-kg-evidence-card]');
+    assert.ok(evCard, '应在右侧原字幕边注展开证据卡片');
     assert.match(evCard.querySelector('[data-ev-neighbor="prev"]').textContent, /开场回顾/u, '应展示上一段邻接字幕');
     assert.match(evCard.querySelector('[data-ev-current]').textContent, /提示词注入可诱导智能体越权/u, '应高亮展示命中段原字幕');
     assert.match(evCard.querySelector('[data-ev-neighbor="next"]').textContent, /最小权限控制/u, '应展示下一段邻接字幕');
@@ -578,7 +578,7 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
     assert.ok(seekUnmuteBtn);
     seekUnmuteBtn.click();
     assert.equal(seekCalls.length, 1);
-    assert.deepEqual(seekCalls[0], { sectionId: 'sec-ui1', seconds: 30, unmute: true });
+    assert.deepEqual(seekCalls[0], { sectionId: 'sec-ui1', seconds: 30, unmute: true, expectedCourseId: 'c-ui' });
 
     // 2. Unverified citations render with independent unverified style, NO data-seek-seconds, expandable to inspect AI output
     const unverifiedBtn = kpItems[1].querySelector('[data-cite-status="unverified"]');
@@ -587,7 +587,7 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
     assert.equal(unverifiedBtn.dataset.seekSeconds, undefined);
     unverifiedBtn.click();
     assert.equal(seekCalls.length, 1, '点击未核实引用绝不触发跳播');
-    const unvCard = kpItems[1].querySelector('[data-kg-unverified-card]');
+    const unvCard = modal.querySelector('[data-kg-margin-evidence] [data-kg-unverified-card]');
     assert.ok(unvCard);
     assert.equal(unvCard.querySelector('[data-action="kg-evidence-seek-unmute"]'), null, '未核实引用不得展示为已核对可跳播证据');
     assert.match(unvCard.textContent, /S99/u);
@@ -595,7 +595,7 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
 
     // Mismatch unverified card also displays actual original subtitle for comparison
     kpItems[2].querySelector('[data-cite-status="unverified"]').click();
-    const misCard = kpItems[2].querySelector('[data-kg-unverified-card]');
+    const misCard = modal.querySelector('[data-kg-margin-evidence] [data-kg-unverified-card]');
     assert.match(misCard.textContent, /完全不相干的财务审批流程/u);
     assert.match(misCard.textContent, /提示词注入可诱导智能体越权/u);
 

@@ -37,6 +37,8 @@ import {
 } from '../src/knowledge-ai.js';
 import { parseMarkdownOutline, renderKnowledgeMindmap } from '../src/knowledge-map.js';
 import {
+  WD_NO_SUBTITLE_TOOLTIP,
+  WD_PENDING_GUIDE_TOOLTIP,
   selectRelevantSectionContext,
   askSectionQuestion,
   loadSectionChat,
@@ -47,7 +49,14 @@ import {
   shouldShowSectionGuide,
   readSectionDomStudyStatus,
   mountSectionGuideButtons,
+  mountSubjectCourseGuideBadges,
 } from '../src/knowledge-tutor.js';
+import {
+  saveCourseGuideArchive,
+  loadCourseGuideArchive,
+  getCourseGuideSummary,
+  listArchivedCourseGuides,
+} from '../src/knowledge-storage.js';
 import { readPage } from '../src/adapter.js';
 import { createPanel } from '../src/panel.js';
 
@@ -569,7 +578,7 @@ test('面板设置区展示本地 Key 告知文案与一键清空，导览弹窗
     modal.querySelector('[data-action="kg-ai-section"]').click();
     for (let i = 0; i < 60; i += 1) await Promise.resolve();
     assert.match(modal.querySelector('[data-kg-mode]').textContent, /本地摘要.*已回退/u);
-    assert.match(modal.querySelector('[data-kg-banner]').textContent, /API Key 无效|HTTP 401/u);
+    assert.equal(modal.querySelector('[data-kg-banner]').hidden, true);
     assert.match(modal.querySelector('[data-kg-source-callout]').textContent, /当前为本地摘要（未使用 AI），开启\/修复 AI 解读可获得完整讲解/u);
     assert.match(modal.querySelector('[data-kg-source-callout-desc]').textContent, /API Key 无效|HTTP 401/u);
     assert.ok(modal.querySelector('[data-action="kg-callout-settings"]'));
@@ -1043,11 +1052,18 @@ test('每课节旁嵌入「AI 导览」按钮：仅对有字幕且学习中/已�
     const root = win.document.getElementById('wangda-assistant').shadowRoot;
     for (let i = 0; i < 40; i += 1) await Promise.resolve();
 
-    // 1. Buttons injected ONLY on learning/completed captioned sections (sec-1, sec-2), NOT on unstarted sec-3; adapter.readPage() unaffected!
+    // 1. Every section renders an AI 导览 icon: learning/completed captioned sections (sec-1, sec-2) are enabled, unstarted sec-3 is grey disabled with tooltip; adapter.readPage() unaffected!
     const btns = [...win.document.querySelectorAll('button[data-wd-section-guide]')];
-    assert.deepEqual(btns.map(b => b.dataset.wdSectionGuide), ['sec-1', 'sec-2']);
-    assert.equal(btns[0].textContent, '💡 AI 导览');
-    assert.equal(win.document.querySelector('button[data-wd-section-guide="sec-3"]'), null);
+    assert.deepEqual(btns.map(b => b.dataset.wdSectionGuide), ['sec-1', 'sec-2', 'sec-3']);
+    const enabledBtns = btns.filter(b => !b.disabled);
+    assert.deepEqual(enabledBtns.map(b => b.dataset.wdSectionGuide), ['sec-1', 'sec-2']);
+    assert.equal(enabledBtns[0].textContent, 'AI 导览');
+    const sec3Btn = win.document.querySelector('button[data-wd-section-guide="sec-3"]');
+    assert.equal(sec3Btn.disabled, true);
+    assert.equal(sec3Btn.dataset.wdGuideState, 'unstarted');
+    assert.equal(sec3Btn.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_PENDING_GUIDE_TOOLTIP);
+    sec3Btn.click();
+    assert.equal(root.querySelector('[data-knowledge-modal]'), null, '点击禁用态 AI 导览图标不应打开弹窗');
     const parsedPage = readPage(win.document, '#/study/course/detail/c-inline/6');
     assert.equal(parsedPage.sections.length, 3);
     assert.equal(parsedPage.sections[0].status, 'learning');
@@ -1183,9 +1199,13 @@ test('无字幕容错场景 1（字幕缺失）：不崩溃不卡加载，完整
     assert.match(diagLogText, /3a\. 课程字幕接口/u);
     assert.match(diagLogText, /3b\. 原生 video\.textTracks/u);
 
-    // Section list DOM must NOT show any "AI 导览" button, greyed placeholder, or "无字幕" tag for captionless section
-    assert.equal(win.document.querySelector('button[data-wd-section-guide="sec-nosub"]'), null, '无字幕课节旁不应显示 AI 导览按钮或置灰占位');
-    assert.equal(win.document.querySelector('span[data-wd-section-nocap="sec-nosub"]'), null, '无字幕课节旁不应显示无字幕提示标签');
+    // Section list DOM renders grey disabled "AI 导览" button with exact hover tooltip for captionless section
+    const noSubBtn = win.document.querySelector('button[data-wd-section-guide="sec-nosub"]');
+    assert.ok(noSubBtn, '无字幕课节旁应显示灰色禁用态 AI 导览图标');
+    assert.equal(noSubBtn.disabled, true);
+    assert.equal(noSubBtn.dataset.wdGuideState, 'no-subtitle');
+    assert.equal(noSubBtn.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_NO_SUBTITLE_TOOLTIP);
+    assert.equal(win.document.querySelector('span[data-wd-section-nocap="sec-nosub"]'), null, '无字幕课节旁不应额外堆砌旧版无字幕标签');
 
     // Direct API calls to summarize / QA / quiz also guard with 0 LLM requests
     const lastData = knowledge.getLastCourseData();
@@ -1503,23 +1523,33 @@ test('部分课节有字幕、部分无字幕：目录打「无字幕」角标�
     panel.open();
     const root = win.document.getElementById('wangda-assistant').shadowRoot;
 
-    // 1. Only captioned + learning/completed section gets "💡 AI 导览" in page list; captionless sections get NO button and NO "无字幕" tag!
+    // 1. Captioned + learning/completed section gets enabled "AI 导览"; unstarted sections get grey disabled icon without probing!
     for (let i = 0; i < 40; i += 1) await Promise.resolve();
-    assert.ok(win.document.querySelector('button[data-wd-section-guide="sec-ok"]'), '有字幕且学习中的 sec-ok 应显示 AI 导览入口');
-    assert.equal(win.document.querySelector('button[data-wd-section-guide="sec-miss"]'), null, '无字幕的 sec-miss 旁不应显示 AI 导览');
-    assert.equal(win.document.querySelector('button[data-wd-section-guide="sec-404"]'), null, '404 无字幕的 sec-404 旁不应显示 AI 导览');
-    assert.equal(win.document.querySelector('span[data-wd-section-nocap]'), null, '课节列表旁不显示无字幕占位标签');
+    const okBtn = win.document.querySelector('button[data-wd-section-guide="sec-ok"]');
+    const missBtn = win.document.querySelector('button[data-wd-section-guide="sec-miss"]');
+    const err404Btn = win.document.querySelector('button[data-wd-section-guide="sec-404"]');
+    assert.ok(okBtn && okBtn.disabled === false, '有字幕且学习中的 sec-ok 应显示可点击 AI 导览入口');
+    assert.ok(missBtn && missBtn.disabled === true && missBtn.dataset.wdGuideState === 'no-subtitle', 'trackList 已确认无字幕的 sec-miss 旁应直接显示灰色禁用态与无字幕提示');
+    assert.equal(missBtn.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_NO_SUBTITLE_TOOLTIP);
+    assert.ok(err404Btn && err404Btn.disabled === true && err404Btn.dataset.wdGuideState === 'unstarted', '未开始的 sec-404 旁应显示禁用态图标且不预探测');
+    assert.equal(win.document.querySelector('span[data-wd-section-nocap]'), null, '课节列表旁不显示旧版无字幕占位标签');
     const parsedPage = readPage(win.document, '#/study/course/detail/c-mix/6');
     assert.equal(parsedPage.sections.length, 3);
     assert.equal(parsedPage.sections[1].title, '第2节 实操无字幕');
 
-    // 2. Open modal -> collects all 3 sections; picker still notes [无字幕] for clarity while page list keeps zero clutter!
+    // 2. Open modal -> collects all 3 sections -> confirmed captionless sections switch to grey disabled no-subtitle with exact hover tooltip!
     root.querySelector('[data-action="knowledge-open"]').click();
     for (let i = 0; i < 60; i += 1) await Promise.resolve();
     const modal = root.querySelector('[data-knowledge-modal]');
-    assert.ok(win.document.querySelector('button[data-wd-section-guide="sec-ok"]'));
-    assert.equal(win.document.querySelector('button[data-wd-section-guide="sec-miss"]'), null);
-    assert.equal(win.document.querySelector('button[data-wd-section-guide="sec-404"]'), null);
+    assert.equal(win.document.querySelector('button[data-wd-section-guide="sec-ok"]').disabled, false);
+    const missBtnAfter = win.document.querySelector('button[data-wd-section-guide="sec-miss"]');
+    const err404BtnAfter = win.document.querySelector('button[data-wd-section-guide="sec-404"]');
+    assert.equal(missBtnAfter.disabled, true);
+    assert.equal(missBtnAfter.dataset.wdGuideState, 'no-subtitle');
+    assert.equal(missBtnAfter.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_NO_SUBTITLE_TOOLTIP);
+    assert.equal(err404BtnAfter.disabled, true);
+    assert.equal(err404BtnAfter.dataset.wdGuideState, 'no-subtitle');
+    assert.equal(err404BtnAfter.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_NO_SUBTITLE_TOOLTIP);
     assert.equal(win.document.querySelector('span[data-wd-section-nocap]'), null);
     const pickerTexts = [...modal.querySelectorAll('[data-kg-section-picker] option')].map(o => o.textContent);
     assert.match(pickerTexts[0], /第1节 有字幕精讲$/u);
@@ -1705,9 +1735,18 @@ test('AI 导览入口显示条件全组合矩阵：字幕可用/不可用 × 学
     const mounted = mountSectionGuideButtons({ win, pageWin, httpGet, onOpenSection: () => {} });
     await mounted.flushProbes();
 
-    const shownIds = [...win.document.querySelectorAll('button[data-wd-section-guide]')].map(b => b.dataset.wdSectionGuide);
-    assert.deepEqual(shownIds, ['sec-vtt-learning', 'sec-vjs-learning', 'sec-vtt-done']);
-    // No placeholder buttons or "无字幕" tags anywhere in section list
+    const allBtns = [...win.document.querySelectorAll('button[data-wd-section-guide]')];
+    const enabledIds = allBtns.filter(b => !b.disabled).map(b => b.dataset.wdSectionGuide);
+    const noSubIds = allBtns.filter(b => b.disabled && b.dataset.wdGuideState === 'no-subtitle').map(b => b.dataset.wdSectionGuide);
+    const unstartedIds = allBtns.filter(b => b.disabled && b.dataset.wdGuideState === 'unstarted').map(b => b.dataset.wdSectionGuide);
+    assert.deepEqual(enabledIds, ['sec-vtt-learning', 'sec-vjs-learning', 'sec-vtt-done']);
+    assert.deepEqual(noSubIds, ['sec-nosub-learning', 'sec-404-done', 'sec-0cue-done', 'sec-nosub-unstarted']);
+    assert.deepEqual(unstartedIds, ['sec-vtt-unstarted', 'sec-unknown-missing', 'sec-unknown-conflict']);
+    // Every confirmed no-subtitle icon carries the exact required hover tooltip copy
+    for (const sid of noSubIds) {
+      const btn = win.document.querySelector(`button[data-wd-section-guide="${sid}"]`);
+      assert.equal(btn.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_NO_SUBTITLE_TOOLTIP);
+    }
     assert.equal(win.document.querySelectorAll('span[data-wd-section-nocap]').length, 0);
     // Unstarted and unknown sections were NEVER probed over network!
     assert.equal(probedUrls.some(u => u.includes('vtt-u.vtt') || u.includes('unk1.vtt') || u.includes('unk2.vtt')), false);
@@ -1778,17 +1817,23 @@ test('AI 导览入口惰性限流并发、缓存、失败不重试轰炸与异�
     };
 
     const mounted = mountSectionGuideButtons({ win, pageWin, httpGet, maxConcurrency: 2, onOpenSection: () => {} });
-    // Before async probes finish, NO greyed placeholders are injected (non-blocking)
-    assert.equal(win.document.querySelectorAll('button[data-wd-section-guide]').length, 0);
+    // Before async probes finish, ZERO enabled buttons are active (probing/unstarted sections stay disabled)
+    assert.equal(win.document.querySelectorAll('button[data-wd-section-guide]:not([disabled])').length, 0);
+    assert.equal(win.document.querySelectorAll('button[data-wd-section-guide][data-wd-guide-state="probing"]').length, 5);
+    assert.equal(win.document.querySelectorAll('button[data-wd-section-guide][data-wd-guide-state="unstarted"]').length, 3);
 
     await mounted.flushProbes();
     assert.ok(maxInFlight <= 2, `最大并发应受限于 2，实际为 ${maxInFlight}`);
     assert.equal(calls.length, 5, '仅对 5 个已完成课节探测，3 个未开始课节 0 请求');
     assert.equal(calls.some(u => /\/u\d\.vtt$/u.test(u)), false);
     assert.deepEqual(
-      [...win.document.querySelectorAll('button[data-wd-section-guide]')].map(b => b.dataset.wdSectionGuide),
+      [...win.document.querySelectorAll('button[data-wd-section-guide]:not([disabled])')].map(b => b.dataset.wdSectionGuide),
       ['s1', 's2', 's3', 's4'],
     );
+    const s5Btn = win.document.querySelector('button[data-wd-section-guide="s5"]');
+    assert.equal(s5Btn.disabled, true);
+    assert.equal(s5Btn.dataset.wdGuideState, 'no-subtitle');
+    assert.equal(s5Btn.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_NO_SUBTITLE_TOOLTIP);
 
     // Repeated refresh() calls hit success/failure cache -> ZERO duplicate requests or 404 retry storms!
     mounted.refresh();
@@ -1797,19 +1842,22 @@ test('AI 导览入口惰性限流并发、缓存、失败不重试轰炸与异�
     await mounted.flushProbes();
     assert.equal(calls.length, 5, '重复刷新必须命中成功与失败缓存，不重试轰炸 404 课节');
 
-    // Dynamic disappear: when s1 turns back to 未开始 or confirmed no-subtitle, its button disappears cleanly
+    // Dynamic disable: when s1 turns back to 未开始, its button switches cleanly to disabled unstarted
     win.document.querySelector('#D1show-sectionss1 dd .item.continue span').textContent = '未开始';
     mounted.refresh();
-    assert.equal(win.document.querySelector('button[data-wd-section-guide="s1"]'), null, '状态变为未开始后标识应消失');
+    const s1After = win.document.querySelector('button[data-wd-section-guide="s1"]');
+    assert.equal(s1After.disabled, true, '状态变为未开始后标识应禁用');
+    assert.equal(s1After.dataset.wdGuideState, 'unstarted');
 
-    // Dynamic appear: when u1 changes from 未开始 to 学习中, lazy probe runs once and button appears asynchronously
+    // Dynamic enable: when u1 changes from 未开始 to 学习中, lazy probe runs once and button turns enabled asynchronously
     win.document.querySelector('#D1show-sectionsu1 dd .item.start span').textContent = '学习中';
     mounted.refresh();
     await mounted.flushProbes();
     assert.equal(calls.length, 6);
-    assert.ok(win.document.querySelector('button[data-wd-section-guide="u1"]'), '开始学习后有字幕课节应异步出现 AI 导览标识');
+    const u1After = win.document.querySelector('button[data-wd-section-guide="u1"]');
+    assert.ok(u1After && u1After.disabled === false, '开始学习后有字幕课节应异步启用 AI 导览标识');
 
-    // Also verify Video.js metadata-only track does NOT satisfy kind==='captions'
+    // Also verify Video.js metadata-only track does NOT satisfy kind==='captions' -> renders grey disabled no-subtitle + exact tooltip
     const domMeta = new JSDOM(`
       <div class="chapter-list chapter-all"><ul><li>
         <dl class="focus" id="D1show-sectionssec-meta" data-sectionType="6" data-courseId="c-meta" data-resourceId="att-meta">
@@ -1838,7 +1886,10 @@ test('AI 导览入口惰性限流并发、缓存、失败不重试轰炸与异�
       onOpenSection: () => {},
     });
     await metaMounted.flushProbes();
-    assert.equal(domMeta.window.document.querySelector('button[data-wd-section-guide="sec-meta"]'), null);
+    const metaBtn = domMeta.window.document.querySelector('button[data-wd-section-guide="sec-meta"]');
+    assert.equal(metaBtn.disabled, true);
+    assert.equal(metaBtn.dataset.wdGuideState, 'no-subtitle');
+    assert.equal(metaBtn.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_NO_SUBTITLE_TOOLTIP);
     metaMounted.destroy();
     domMeta.window.close();
 
@@ -1865,28 +1916,28 @@ test('UI 精简与设置收拢：首屏隐藏版本/诊断/AI配置，设置分 
     const host = win.document.getElementById('wangda-assistant');
     const root = host.shadowRoot;
 
-    // 1. Header does NOT leak version string; version & diagnose are tucked inside collapsed <details data-settings>
+    // 1. Header does NOT leak version string; version, diagnose & AI settings live inside dedicated tabs (hidden on default queue tab)
     assert.equal(root.querySelector('header').textContent.includes('0.1.0-beta.16'), false, '主标题不应直接暴露版本号');
-    const settingsBox = root.querySelector('[data-settings]');
-    assert.equal(settingsBox.open, false, '设置二级区默认收起');
-    assert.ok(settingsBox.querySelector('[data-version-info]').textContent.includes('0.1.0-beta.16'));
-    assert.ok(settingsBox.querySelector('[data-action="diagnose"]'), '页面诊断应收入设置分组内');
+    const settingsPane = root.querySelector('[data-panel-pane="settings"]');
+    const aiPane = root.querySelector('[data-panel-pane="ai"]');
+    assert.equal(settingsPane.hidden, true, '设置分区默认隐藏');
+    assert.equal(aiPane.hidden, true, 'AI 配置分区默认隐藏');
+    assert.ok(settingsPane.querySelector('[data-version-info]').textContent.includes('0.1.0-beta.16'));
+    assert.ok(settingsPane.querySelector('[data-action="diagnose"]'), '页面诊断应收入设置分组内');
     assert.deepEqual(
-      [...settingsBox.querySelectorAll('[data-settings-group]')].map(el => el.dataset.settingsGroup),
-      ['study', 'appearance', 'ai', 'diagnostics'],
+      [...root.querySelectorAll('[data-settings-group]')].map(el => el.dataset.settingsGroup).sort(),
+      ['ai', 'appearance', 'diagnostics', 'study'],
     );
     // Privacy notice inside AI settings preserved verbatim
-    assert.equal(settingsBox.querySelector('[data-ai-privacy]').textContent, WD_AI_PRIVACY_NOTICE);
+    assert.equal(aiPane.querySelector('[data-ai-privacy]').textContent, WD_AI_PRIVACY_NOTICE);
 
-    // 2. Single settings entry (no duplicate settings button in quick-bar); expanding reveals all 4 groups
+    // 2. Switching to Settings tab reveals study/appearance/diagnostics cleanly
     assert.equal(root.querySelector('[data-action="open-settings"]'), null, '首屏不应有重复的设置按钮');
-    settingsBox.open = true;
-    assert.equal(settingsBox.open, true);
+    root.querySelector('[data-action="panel-tab-settings"]').click();
+    assert.equal(settingsPane.hidden, false);
 
-    // 3. Theme switch persists to localStorage & updates host[data-theme]
-    const themeSel = root.querySelector('[name="ui-theme"]');
-    themeSel.value = 'dark';
-    themeSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+    // 3. Theme segmented control persists to localStorage & updates host[data-theme]
+    root.querySelector('[data-action="theme-dark"]').click();
     assert.equal(host.dataset.theme, 'dark');
     assert.equal(win.localStorage.getItem('wangda-assistant.ui.theme'), 'dark');
 
@@ -2667,10 +2718,10 @@ test('来源明确区分与回退提示：无 Key 本地摘要 / 已配 Key 本�
     const quickBadgesA = [...modal.querySelectorAll('[data-kg-pane="quick"] [data-kg-source-badge]')].map(b => b.textContent);
     assert.ok(quickBadgesA.length >= 3 && quickBadgesA.every(t => t === '本地摘要'), `所有卡片应清晰标注本地摘要，实际: ${quickBadgesA}`);
 
-    // Clicking "前往 AI 设置" closes modal, opens settings accordion, and focuses API Key input
+    // Clicking "前往 AI 设置" closes modal and switches directly to the AI 配置 tab
     calloutA.querySelector('[data-action="kg-callout-settings"]').click();
     assert.equal(root.querySelector('[data-knowledge-modal]'), null, '点击前往 AI 设置应关闭弹窗并进入设置区');
-    assert.equal(root.querySelector('[data-settings]').open, true, '设置折叠面板应自动展开');
+    assert.equal(root.querySelector('[data-panel-pane="ai"]').hidden, false, '应直接切到 AI 配置独立分区');
 
     // 2. State B: Key configured, default local summary -> shows callout with one-click "立即 AI 解读" + "前往 AI 设置"
     saveAiSettings(win, { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-valid-key', transport: 'fetch' });
@@ -2719,6 +2770,282 @@ test('来源明确区分与回退提示：无 Key 本地摘要 / 已配 Key 本�
     assert.match(modal.querySelector('[data-kg-overview]').textContent, /AI 生成全课总览/u);
 
     panel.destroy();
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('课程级 AI 导览归档：本地留底不降级已有 AI 精读、静默采集+可选自动精读、跨课离线回溯不打断播放', async () => {
+  const dom = new JSDOM(`
+    <div class="course-side-title-row"><span class="text-overflow" title="网络信息安全治理实务">网络信息安全治理实务</span></div>
+    <div class="chapter-list chapter-all"><ul><li>
+      <div class="list-title">第一章</div>
+      <dl class="focus" id="D1show-sectionssec-a1" data-sectionType="6" data-courseId="c-live" data-resourceId="att-a1">
+        <dt><span class="qcontent" title="第1节 数据分类分级">第1节 数据分类分级</span></dt>
+        <dd><div class="item sub-text">视频</div><div class="item continue pointer"><span>学习中</span></div></dd>
+      </dl>
+    </li></ul></div>
+  `, { url: 'https://wangda.chinamobile.com/#/study/course/detail/c-live/6' });
+  try {
+    const win = dom.window;
+    // 1. Storage archive non-downgrade: AI guide stays 'ai' when subsequent local save arrives
+    const segs = [{ segId: 'S01', refKey: 'sec-hist#S01', index: 1, startSec: 10, endSec: 32, timestamp: '00:10', text: '现场作业前必须完成危险源辨识与安全交底。' }];
+    saveCourseGuideArchive(win, 'c-hist', {
+      courseTitle: '班组现场作业标准化复盘',
+      subjectId: 's-1',
+      subjectTitle: '2026 安全生产专区',
+      status: 'ai',
+      hasSubtitle: true,
+      captionedSections: 1,
+      totalSections: 1,
+      tree: {
+        courseId: 'c-hist',
+        courseTitle: '班组现场作业标准化复盘',
+        mode: 'ai',
+        hasAnySubtitle: true,
+        overview: 'AI 精读总览：班组现场作业前危险源辨识与安全交底规范。',
+        sections: [{ sectionId: 'sec-hist', sectionIndex: 1, title: '第1节 作业前交底', hasSubtitle: true, mode: 'ai', summary: 'AI 精读小结', keyPoints: [{ text: '开工前完成安全交底', segId: 'S01', refKey: 'sec-hist#S01', seconds: 10 }], timeline: segs, segments: segs }],
+      },
+      courseData: { courseId: 'c-hist', courseTitle: '班组现场作业标准化复盘', sections: [{ sectionId: 'sec-hist', sectionIndex: 1, title: '第1节 作业前交底', hasSubtitle: true, segments: segs }] },
+    });
+    saveCourseGuideArchive(win, 'c-hist', {
+      courseTitle: '班组现场作业标准化复盘',
+      status: 'local',
+      hasSubtitle: true,
+      captionedSections: 1,
+      totalSections: 1,
+      tree: { courseId: 'c-hist', courseTitle: '班组现场作业标准化复盘', mode: 'local', hasAnySubtitle: true, overview: '本地降级摘要', sections: [] },
+    });
+    assert.equal(getCourseGuideSummary(win, 'c-hist').status, 'ai', '已有 AI 精读归档不应被本地留底覆盖降级');
+    assert.match(loadCourseGuideArchive(win, 'c-hist').tree.overview, /AI 精读总览/u);
+
+    saveCourseGuideArchive(win, 'c-nosub-arch', {
+      courseTitle: '老旧实录无字幕课',
+      status: 'no-subtitle',
+      hasSubtitle: false,
+      captionedSections: 0,
+      totalSections: 1,
+    });
+    const list = listArchivedCourseGuides(win);
+    assert.equal(list.length, 2);
+    assert.equal(list.find(x => x.courseId === 'c-nosub-arch').status, 'no-subtitle');
+
+    // 2. Silent capture on live course (default autoGenerateOnLearn=false -> 0 LLM calls)
+    let llmCalls = 0;
+    const pageWin = {
+      location: win.location,
+      app: {
+        _modules: {
+          'study/course/detail--c-live': {
+            store: {
+              models: {
+                course: {
+                  data: {
+                    id: 'c-live',
+                    name: '网络信息安全治理实务',
+                    courseChapters: [{ name: '第一章', courseChapterSections: [{ id: 'sec-a1', name: '第1节 数据分类分级', attachmentId: 'att-a1' }] }],
+                  },
+                },
+                trackList: { data: [{ attachmentId: 'att-a1', captionVtt: 'https://wangda.chinamobile.com/default/M00/live.vtt' }] },
+              },
+            },
+          },
+        },
+      },
+    };
+    const fakeFetch = async url => {
+      if (url.includes('live.vtt')) {
+        return { status: 200, text: async () => 'WEBVTT\n\n00:00:08.000 --> 00:00:18.000\n核心数据与重要数据应实施分级保护与访问审计。' };
+      }
+      llmCalls += 1;
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                summary: 'AI 自动精读：核心与重要数据实施分级保护与访问审计。',
+                keyPoints: [{ text: '实施数据分级保护与访问审计', segId: 'S01', quote: '分级保护与访问审计' }],
+                outline: [{ name: '分级保护', points: [{ text: '核心与重要数据分级管控', segId: 'S01', quote: '分级保护与访问审计' }] }],
+              }),
+            },
+          }],
+        }),
+      };
+    };
+    saveAiSettings(win, { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-arch-test', transport: 'fetch', autoGenerateOnLearn: false });
+    const controller = { getState: () => ({ status: 'running', tasks: [], currentCourseId: 'c-live' }), subscribe: () => () => {} };
+    const kg = createKnowledgeService({ win, pageWin, controller, fetchFn: fakeFetch });
+    const capLocal = await kg.captureCurrentCourse({ courseId: 'c-live', title: '网络信息安全治理实务', subjectId: 's-1', subjectTitle: '2026 安全生产专区', triggerAutoAi: true });
+    assert.ok(capLocal);
+    assert.equal(capLocal.status, 'local');
+    assert.equal(llmCalls, 0, '关闭自动精读开关时静默采集不得消耗 AI Token');
+    assert.equal(kg.getCourseArchiveSummary('c-live').status, 'local');
+
+    // 3. Cross-course offline replay of archived c-hist while live page stays on c-live
+    const replay = await kg.analyze({ courseId: 'c-hist', scope: 'course', useAi: false });
+    assert.ok(replay.tree);
+    assert.equal(replay.isArchivedView, true);
+    assert.equal(replay.usedAi, true);
+    assert.match(replay.tree.overview, /AI 精读总览/u);
+
+    // Seeking an archived non-current course refuses safely without hijacking active player
+    const seekBlocked = kg.seek({ sectionId: 'sec-hist', seconds: 10, unmute: true, expectedCourseId: 'c-hist' });
+    assert.equal(seekBlocked.ok, false);
+    assert.equal(seekBlocked.crossCourse, true);
+
+    // 4. Enabling autoGenerateOnLearn upgrades newly captured course automatically via AI
+    saveAiSettings(win, { autoGenerateOnLearn: true });
+    const capAi = await kg.captureCurrentCourse({ courseId: 'c-live', title: '网络信息安全治理实务', triggerAutoAi: true });
+    assert.ok(capAi);
+    assert.equal(capAi.status, 'ai');
+    assert.ok(llmCalls >= 1);
+    assert.equal(kg.getCourseArchiveSummary('c-live').status, 'ai');
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('侧边栏每门课 AI 导览图标与无字幕悬浮提示、讲义库分区回溯与专题目录页角标挂载', async () => {
+  const dom = new JSDOM(`
+    <div class="catalog-state-info2">
+      <div class="item-wrap" id="card-ai">
+        <div class="title-row"><span class="h3" title="已精读历史课">已精读历史课</span></div>
+        <div class="status-row" data-resource-id="c-done-ai" data-section-type="10"><span>已完成</span></div>
+      </div>
+      <div class="item-wrap" id="card-nosub">
+        <div class="title-row"><span class="h3" title="无字幕老课程">无字幕老课程</span></div>
+        <div class="status-row" data-resource-id="c-done-nosub" data-section-type="10"><span>已完成</span></div>
+      </div>
+      <div class="item-wrap" id="card-pending">
+        <div class="title-row"><span class="h3" title="未学新课程">未学新课程</span></div>
+        <div class="status-row" data-resource-id="c-pending" data-section-type="10"><span>未开始</span></div>
+      </div>
+    </div>
+  `, { url: 'https://wangda.chinamobile.com/#/study/subject/detail/s-demo' });
+  try {
+    const win = dom.window;
+    const segs = [{ segId: 'S01', refKey: 'sec-1#S01', index: 1, startSec: 5, endSec: 20, timestamp: '00:05', text: '安全巡检必须落实双人复核机制。' }];
+    saveCourseGuideArchive(win, 'c-done-ai', {
+      courseTitle: '已精读历史课',
+      subjectId: 's-demo',
+      subjectTitle: '演示专题',
+      status: 'ai',
+      hasSubtitle: true,
+      captionedSections: 1,
+      totalSections: 1,
+      tree: {
+        courseId: 'c-done-ai',
+        courseTitle: '已精读历史课',
+        mode: 'ai',
+        hasAnySubtitle: true,
+        overview: '已精读历史课的完整 AI 总览。',
+        sections: [{ sectionId: 'sec-1', sectionIndex: 1, title: '第1节 双人复核', hasSubtitle: true, mode: 'ai', summary: '双人复核小结', keyPoints: [{ text: '落实双人复核', segId: 'S01', refKey: 'sec-1#S01', seconds: 5 }], timeline: segs, segments: segs }],
+      },
+      courseData: { courseId: 'c-done-ai', courseTitle: '已精读历史课', sections: [{ sectionId: 'sec-1', sectionIndex: 1, title: '第1节 双人复核', hasSubtitle: true, segments: segs }] },
+    });
+    saveCourseGuideArchive(win, 'c-done-nosub', {
+      courseTitle: '无字幕老课程',
+      subjectId: 's-demo',
+      subjectTitle: '演示专题',
+      status: 'no-subtitle',
+      hasSubtitle: false,
+      captionedSections: 0,
+      totalSections: 1,
+    });
+
+    const state = {
+      status: 'paused',
+      message: '已暂停',
+      unavailable: false,
+      window: { start: '09:00', end: '24:00' },
+      tasks: [{
+        id: 't-demo',
+        target: '演示专题',
+        subject: { id: 's-demo', title: '演示专题', route: '#/study/subject/detail/s-demo' },
+        scope: 'all',
+        courses: [
+          { id: 'c-done-ai', title: '已精读历史课', status: 'completed', selected: true, required: true, route: '#/study/course/detail/c-done-ai/6' },
+          { id: 'c-done-nosub', title: '无字幕老课程', status: 'completed', selected: true, required: true, route: '#/study/course/detail/c-done-nosub/6' },
+          { id: 'c-pending', title: '未学新课程', status: 'not-started', selected: true, required: true, route: '#/study/course/detail/c-pending/6' },
+        ],
+        done: ['c-done-ai', 'c-done-nosub'],
+        skipped: [],
+        deferred: [],
+        current: null,
+      }],
+      activeTaskId: 't-demo',
+      currentCourseId: null,
+      currentSectionTitle: '',
+      candidates: [],
+      draft: null,
+      problem: null,
+    };
+    const controller = { getState: () => structuredClone(state), subscribe: () => () => {}, diagnose: () => ({ kind: 'subject' }) };
+    const kg = createKnowledgeService({ win, pageWin: win, controller });
+    kg.mapOptions = { skipCdn: true };
+    const panel = createPanel(win, controller, '0.2.0-beta.1', kg);
+    panel.open();
+    const root = win.document.getElementById('wangda-assistant').shadowRoot;
+
+    // 1. Sidebar nav has 4 tabs: 队列 / 讲义 / AI 配置 / 设置
+    assert.deepEqual(
+      [...root.querySelectorAll('[data-panel-tab]')].map(el => el.dataset.panelTab),
+      ['queue', 'guides', 'ai', 'settings'],
+    );
+
+    // 2. Task detail shows per-course AI 导览 icons on every course row (active, disabled no-subtitle with exact tooltip, disabled pending)
+    root.querySelector('[data-action="detail-t-demo"]').click();
+    const detail = root.querySelector('[data-task-detail="t-demo"]');
+    const aiRowBtn = detail.querySelector('button[data-course-guide-btn="c-done-ai"]');
+    const noSubRowBtn = detail.querySelector('button[data-course-guide-btn="c-done-nosub"]');
+    const pendingRowBtn = detail.querySelector('button[data-course-guide-btn="c-pending"]');
+    assert.ok(aiRowBtn && aiRowBtn.disabled === false && aiRowBtn.dataset.guideState === 'ai');
+    assert.ok(noSubRowBtn && noSubRowBtn.disabled === true && noSubRowBtn.dataset.guideState === 'no-subtitle');
+    assert.equal(noSubRowBtn.parentElement.querySelector('[data-guide-tooltip]').textContent, WD_NO_SUBTITLE_TOOLTIP);
+    assert.ok(pendingRowBtn && pendingRowBtn.disabled === true && pendingRowBtn.dataset.guideState === 'pending');
+
+    // 3. Subject directory page also mounts AI 导览 badges on every course card with exact no-subtitle tooltip
+    const hostAiBtn = win.document.querySelector('button[data-wd-course-guide="c-done-ai"]');
+    const hostNoSubBtn = win.document.querySelector('button[data-wd-course-guide="c-done-nosub"]');
+    const hostPendingBtn = win.document.querySelector('button[data-wd-course-guide="c-pending"]');
+    assert.ok(hostAiBtn && hostAiBtn.disabled === false && hostAiBtn.dataset.wdGuideState === 'ai');
+    assert.ok(hostNoSubBtn && hostNoSubBtn.disabled === true && hostNoSubBtn.dataset.wdGuideState === 'no-subtitle');
+    assert.equal(hostNoSubBtn.parentElement.querySelector('.wd-guide-tooltip')?.textContent, WD_NO_SUBTITLE_TOOLTIP);
+    assert.ok(hostPendingBtn && hostPendingBtn.disabled === true && hostPendingBtn.dataset.wdGuideState === 'pending');
+
+    // Clicking disabled no-subtitle badge does NOT open modal
+    hostNoSubBtn.click();
+    noSubRowBtn.click();
+    assert.equal(root.querySelector('[data-knowledge-modal]'), null);
+
+    // 4. Switching to 讲义 tab lists both archived courses, supports search filter, and clicking AI 导览 opens archived modal!
+    root.querySelector('[data-action="panel-tab-guides"]').click();
+    const guidesPane = root.querySelector('[data-panel-pane="guides"]');
+    assert.equal(guidesPane.hidden, false);
+    assert.equal(guidesPane.querySelectorAll('[data-guide-archive-course]').length, 2);
+    const filter = guidesPane.querySelector('[name="guide-filter"]');
+    filter.value = '无字幕';
+    filter.dispatchEvent(new win.Event('input'));
+    assert.equal(guidesPane.querySelectorAll('[data-guide-archive-course]').length, 1);
+    assert.equal(guidesPane.querySelector('[data-guide-archive-course="c-done-nosub"] button[data-course-guide-btn]').disabled, true);
+    filter.value = '';
+    filter.dispatchEvent(new win.Event('input'));
+
+    guidesPane.querySelector('[data-guide-archive-course="c-done-ai"] button[data-course-guide-btn]').click();
+    for (let i = 0; i < 60; i += 1) await Promise.resolve();
+    const modal = root.querySelector('[data-knowledge-modal]');
+    assert.ok(modal, '点击历史课程 AI 导览应直接打开离线归档大弹窗');
+    assert.match(modal.querySelector('[data-kg-pane="quick"]').textContent, /双人复核小结/u);
+    assert.match(modal.querySelector('[data-kg-scope]').textContent, /历史归档/u);
+
+    // 5. Standalone mountSubjectCourseGuideBadges clean destroy
+    const standalone = mountSubjectCourseGuideBadges({ win, getCourseSummary: id => kg.getCourseArchiveSummary(id), onOpenCourse: () => {} });
+    assert.equal(standalone.refresh(), 3);
+    standalone.destroy();
+
+    panel.destroy();
+    assert.equal(win.document.querySelectorAll('[data-wd-course-guide-wrap]').length, 0);
   } finally {
     dom.window.close();
   }

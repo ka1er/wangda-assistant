@@ -3,7 +3,7 @@ import { getStorageStatus } from './knowledge-storage.js';
 import { formatTimestamp, buildKnowledgeMarkdown, formatSubtitleDiagnosticsText, sanitizeCompleteText } from './knowledge-vtt.js';
 import { buildSegmentIndex, verifyCitation, tokenizeTextWithCitations, normalizeCitationCompareText } from './knowledge-citations.js';
 import { createKnowledgeService, getAiProviderPreset, resolveAiProtocol, normalizeAiBaseUrl, WD_AI_PRIVACY_NOTICE, WD_AI_PROVIDERS } from './knowledge-ai.js';
-import { sectionHasSubtitle, loadSectionChat, createSectionChatSession, switchSectionChatSession, clearSectionChat, askSectionQuestion, loadSectionQuiz, saveSectionQuiz, gradeSectionQuiz, submitSectionQuizAttempt, generateSectionQuiz, buildWrongQuestionDeepDivePrompt, mountSectionGuideButtons } from './knowledge-tutor.js';
+import { sectionHasSubtitle, loadSectionChat, createSectionChatSession, switchSectionChatSession, clearSectionChat, askSectionQuestion, loadSectionQuiz, saveSectionQuiz, gradeSectionQuiz, submitSectionQuizAttempt, generateSectionQuiz, buildWrongQuestionDeepDivePrompt, mountSectionGuideButtons, mountSubjectCourseGuideBadges, WD_NO_SUBTITLE_TOOLTIP, WD_PENDING_GUIDE_TOOLTIP } from './knowledge-tutor.js';
 import { renderKnowledgeMindmap } from './knowledge-map.js';
 
 export function createPanel(win, controller, version, knowledge = null) {
@@ -31,293 +31,372 @@ export function createPanel(win, controller, version, knowledge = null) {
   host.dataset.theme = loadUiTheme();
   const element = (tag, text = '', parent = root) => { const node = document.createElement(tag); node.textContent = text; parent.append(node); return node; };
   element('style', [
-    ':host{all:initial;--bg:#ffffff;--surface:#f8fafc;--surface-2:#f1f5f9;--surface-hover:#e9eef5;--border:rgba(15,23,42,.10);--border-strong:rgba(15,23,42,.18);--text:#0f172a;--text-2:#475569;--text-3:#64748b;--accent:#2563eb;--accent-hover:#1d4ed8;--accent-soft:rgba(37,99,235,.08);--accent-border:rgba(37,99,235,.26);--accent-text:#1d4ed8;--success:#15803d;--success-soft:#ecfdf5;--success-border:#a7f3d0;--warn:#9a3412;--warn-soft:#fff7ed;--warn-border:#fed7aa;--danger:#dc2626;--danger-hover:#b91c1c;--danger-soft:#fef2f2;--danger-border:#fecaca;--cache:#6d28d9;--cache-soft:#f5f3ff;--ring:rgba(37,99,235,.32);--radius-xs:6px;--radius-sm:8px;--radius-md:12px;--radius-lg:16px;--radius-pill:999px;--shadow-panel:0 12px 36px rgba(15,23,42,.14),0 2px 8px rgba(15,23,42,.06);--shadow-modal:0 24px 64px rgba(2,6,23,.32),0 4px 16px rgba(2,6,23,.14);color:var(--text);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}',
-    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])){--bg:#0f172a;--surface:#162032;--surface-2:#1e293b;--surface-hover:#263449;--border:rgba(148,163,184,.18);--border-strong:rgba(148,163,184,.30);--text:#f1f5f9;--text-2:#cbd5e1;--text-3:#94a3b8;--accent:#3b82f6;--accent-hover:#60a5fa;--accent-soft:rgba(59,130,246,.16);--accent-border:rgba(96,165,250,.36);--accent-text:#93c5fd;--success:#4ade80;--success-soft:rgba(34,197,94,.14);--success-border:rgba(74,222,128,.32);--warn:#fdba74;--warn-soft:rgba(249,115,22,.14);--warn-border:rgba(251,146,60,.34);--danger:#f87171;--danger-hover:#ef4444;--danger-soft:rgba(239,68,68,.15);--danger-border:rgba(248,113,113,.34);--cache:#c4b5fd;--cache-soft:rgba(139,92,246,.18);--ring:rgba(96,165,250,.45);--shadow-panel:0 14px 40px rgba(0,0,0,.48),0 2px 10px rgba(0,0,0,.32);--shadow-modal:0 28px 72px rgba(0,0,0,.64),0 6px 20px rgba(0,0,0,.4)}}',
-    ':host([data-theme="dark"]){--bg:#0f172a;--surface:#162032;--surface-2:#1e293b;--surface-hover:#263449;--border:rgba(148,163,184,.18);--border-strong:rgba(148,163,184,.30);--text:#f1f5f9;--text-2:#cbd5e1;--text-3:#94a3b8;--accent:#3b82f6;--accent-hover:#60a5fa;--accent-soft:rgba(59,130,246,.16);--accent-border:rgba(96,165,250,.36);--accent-text:#93c5fd;--success:#4ade80;--success-soft:rgba(34,197,94,.14);--success-border:rgba(74,222,128,.32);--warn:#fdba74;--warn-soft:rgba(249,115,22,.14);--warn-border:rgba(251,146,60,.34);--danger:#f87171;--danger-hover:#ef4444;--danger-soft:rgba(239,68,68,.15);--danger-border:rgba(248,113,113,.34);--cache:#c4b5fd;--cache-soft:rgba(139,92,246,.18);--ring:rgba(96,165,250,.45);--shadow-panel:0 14px 40px rgba(0,0,0,.48),0 2px 10px rgba(0,0,0,.32);--shadow-modal:0 28px 72px rgba(0,0,0,.64),0 6px 20px rgba(0,0,0,.4)}',
+    ':host{all:initial;--bg:#FAF8F4;--surface:#F2EFE8;--surface-2:#EAE5DB;--surface-hover:#E3DDD1;--border:#E3DDD2;--border-strong:#C9BFB0;--text:#1C1B19;--text-2:#4A453E;--text-3:#5D574E;--accent:#1E3A5F;--accent-hover:#152B47;--accent-soft:#E9EEF4;--accent-border:rgba(30,58,95,.28);--accent-text:#1E3A5F;--select-bg:#F4EFE1;--select-border:#DFD5BC;--success:#246340;--success-soft:#EDF5F0;--success-border:rgba(36,99,64,.26);--warn:#A83A27;--warn-soft:#FBF1EE;--warn-border:#E8CEC6;--danger:#A83A27;--danger-hover:#8C2E1E;--danger-soft:#FBF1EE;--danger-border:#E8CEC6;--mark:#EFE0AE;--mark-text:#1C1B19;--cache:#5D574E;--cache-soft:#EAE5DB;--ring:rgba(30,58,95,.32);--radius-xs:2px;--radius-sm:3px;--radius-md:4px;--radius-lg:4px;--radius-pill:3px;--shadow-panel:0 12px 34px rgba(28,27,25,.16),0 2px 6px rgba(28,27,25,.08);--shadow-modal:0 26px 68px rgba(10,12,16,.42),0 4px 16px rgba(10,12,16,.18);--map-root-bg:#1E3A5F;--map-root-text:#FAF8F4;--map-branch-bg:#F2EFE8;--map-branch-border:#B8AEA0;--map-node-bg:#FAF8F4;--map-node-border:#D5CEC2;--map-text:#1C1B19;--map-link:#1E3A5F;--map-edge:#B8AEA0;--serif:"Songti SC","Noto Serif SC","Source Han Serif CN","STSong",Georgia,serif;--sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Monaco,monospace;color:var(--text);font:13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}',
+    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])){--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-hover:#C86754;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:rgba(154,192,230,.42);--shadow-panel:0 16px 42px rgba(0,0,0,.52),0 2px 10px rgba(0,0,0,.32);--shadow-modal:0 28px 72px rgba(0,0,0,.68),0 6px 20px rgba(0,0,0,.42);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}}',
+    ':host([data-theme="dark"]){--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-hover:#C86754;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:rgba(154,192,230,.42);--shadow-panel:0 16px 42px rgba(0,0,0,.52),0 2px 10px rgba(0,0,0,.32);--shadow-modal:0 28px 72px rgba(0,0,0,.68),0 6px 20px rgba(0,0,0,.42);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}',
     '*{box-sizing:border-box}[hidden]{display:none!important}button,input,select{font:inherit}',
-    'button{cursor:pointer;border:1px solid var(--border-strong);background:var(--surface);border-radius:var(--radius-sm);padding:4px 10px;min-height:30px;color:var(--text);font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:4px;transition:background .14s ease,border-color .14s ease,color .14s ease,transform .1s ease}',
-    'button:hover:not(:disabled){background:var(--surface-hover);border-color:var(--border-strong)}button:active:not(:disabled){transform:scale(.98)}button:disabled{opacity:.46;cursor:not-allowed;filter:grayscale(.3)}',
-    'button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}button.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}',
-    'button.soft{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent-border)}button.soft:hover:not(:disabled){background:var(--accent-border)}',
-    'button.danger{color:var(--danger);border-color:var(--danger-border);background:var(--danger-soft)}button.danger:hover:not(:disabled){background:var(--danger-border)}',
-    'button.danger-confirm{background:var(--danger);color:#fff;border-color:var(--danger)}button.danger-confirm:hover:not(:disabled){background:var(--danger-hover)}',
-    'button.ghost{background:transparent;border-color:var(--border);color:var(--text-2)}button.ghost:hover:not(:disabled){background:var(--surface-2);color:var(--text)}',
-    'section{width:372px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;max-height:calc(100dvh - 32px);background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-panel);overflow:hidden}',
-    'header{flex-shrink:0;padding:12px 14px 10px;background:var(--surface);border-bottom:1px solid var(--border)}',
-    'header strong{font-size:14px;font-weight:600;letter-spacing:-0.01em;color:var(--text)}.brand-wrap{display:flex;align-items:center;gap:7px}.brand-dot{width:8px;height:8px;border-radius:999px;background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);flex-shrink:0}',
-    '.headline,.buttons,.row{display:flex;align-items:center;gap:6px}.headline{justify-content:space-between}.buttons{flex-wrap:wrap;margin:8px 0}.detail-actions{justify-content:space-between}.leave-bar{margin:0 0 10px}.row{align-items:flex-start}.row label{flex:1;min-width:0}',
-    'small,.muted{font-size:12px;color:var(--text-3)}.progress{margin-top:6px;font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums}',
-    '.body{padding:12px 14px;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:2px}.body>*{flex-shrink:0}',
-    '.quick-bar{display:flex;align-items:center;gap:6px;margin-bottom:8px}.quick-bar button{flex:1;min-height:32px}',
-    '.status,.problem,.ui-error{padding:9px 11px;background:var(--accent-soft);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;border-radius:var(--radius-sm);margin-bottom:8px;font-size:12.5px;border:1px solid var(--accent-border)}',
-    '.problem{background:var(--warn-soft);border-color:var(--warn-border);color:var(--warn)}',
-    '.ui-error{background:var(--danger-soft);border-color:var(--danger-border);color:var(--danger);display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.ui-error button{min-width:24px;min-height:24px;padding:0 6px;line-height:1;flex-shrink:0}',
-    'h2{font-size:13px;font-weight:600;margin:6px 0;color:var(--text-2);letter-spacing:-0.01em}p{margin:5px 0;overflow-wrap:anywhere}label{display:block;margin-bottom:8px;font-size:12px;color:var(--text-2)}',
-    'input[type=text],input[type=password],input[type=search],select{width:100%;border:1px solid var(--border-strong);border-radius:var(--radius-xs);background:var(--bg);color:var(--text);padding:6px 8px;min-height:30px;font-size:12.5px;transition:border-color .14s ease,box-shadow .14s ease}',
-    'input[type=text]:hover,input[type=password]:hover,input[type=search]:hover,select:hover{border-color:var(--accent-border)}',
-    'input[type=checkbox]{margin:3px 0;flex-shrink:0;accent-color:var(--accent)}',
-    'input:focus-visible,button:focus-visible,summary:focus-visible,select:focus-visible{outline:none;box-shadow:0 0 0 2.5px var(--ring)}',
-    'article{border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 12px;margin:6px 0;background:var(--surface);transition:border-color .15s ease,background .15s ease}article h3{font-size:13px;font-weight:600;margin:0 0 4px;overflow-wrap:anywhere;color:var(--text)}',
-    '.course{display:flex;align-items:flex-start;gap:7px;margin:0;padding:7px 0;border-bottom:1px solid var(--border);color:var(--text)}.course:last-child{border-bottom:0}.course span{flex:1;overflow-wrap:anywhere}.course small{display:block}.course button{font-size:12px;min-height:26px;padding:2px 8px;flex-shrink:0}',
+    '@keyframes wdSheetIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}',
+    '@keyframes wdMarginFade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}',
+    '@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}',
+    'button{cursor:pointer;border:1px solid var(--border-strong);background:var(--bg);border-radius:var(--radius-sm);padding:4px 10px;min-height:29px;color:var(--text);font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:4px;transition:background .14s ease,border-color .14s ease,color .14s ease,transform .09s ease}',
+    'button:hover:not(:disabled){background:var(--surface);border-color:var(--border-strong)}button:active:not(:disabled){transform:scale(.98)}button:disabled{opacity:.66;cursor:not-allowed}',
+    'button.primary{background:var(--accent);color:#FAF8F4;border-color:var(--accent)}button.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}button.primary:disabled{opacity:.68}',
+    'button.soft{background:var(--surface);color:var(--accent-text);border-color:var(--border-strong)}button.soft:hover:not(:disabled){background:var(--surface-hover);border-color:var(--accent-border)}',
+    'button.warn-solid{background:var(--warn);color:#FAF8F4;border-color:var(--warn)}button.warn-solid:hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}',
+    'button.danger{color:var(--danger);border-color:var(--danger-border);background:transparent}button.danger:hover:not(:disabled){background:var(--danger-soft);border-color:var(--danger)}button.danger:disabled{opacity:.76;color:var(--danger);border-color:var(--danger-border)}',
+    'button.danger-confirm{background:var(--danger);color:#FAF8F4;border-color:var(--danger)}button.danger-confirm:hover:not(:disabled){background:var(--danger-hover)}',
+    'button.ghost{background:transparent;border-color:transparent;color:var(--text-2)}button.ghost:hover:not(:disabled){background:var(--surface);color:var(--text)}button.ghost:disabled{opacity:.72;color:var(--text-3)}',
+    'section{width:360px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;max-height:calc(100dvh - 32px);background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-panel);overflow:hidden}',
+    'header{flex-shrink:0;padding:11px 14px 10px;background:var(--bg);border-bottom:1px solid var(--border)}',
+    'section[data-collapsed="true"] header{border-bottom:0;padding-bottom:13px}',
+    'header strong{font-family:var(--serif);font-size:14.5px;font-weight:700;letter-spacing:-0.01em;color:var(--text)}.brand-wrap{display:flex;align-items:center;gap:7px}.brand-dot{width:7px;height:7px;border-radius:999px;background:var(--text-3);flex-shrink:0;transition:background .18s ease}',
+    'section[data-status="running"] .brand-dot{background:var(--success)}section[data-status="attention"] .brand-dot{background:var(--warn)}',
+    '.panel-nav{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 14px;background:var(--surface);border-bottom:1px solid var(--border)}',
+    '.panel-tabs{display:flex;align-items:center;gap:18px;width:100%}',
+    '.panel-tabs button{min-height:34px;padding:4px 0;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--text-3);font-size:12.5px;font-weight:500;margin-bottom:-1px;white-space:nowrap}',
+    '.panel-tabs button:hover:not(:disabled){color:var(--text);background:transparent;border-bottom-color:var(--border-strong)}',
+    '.panel-tabs button[aria-selected="true"]{color:var(--text);font-weight:600;border-bottom-color:var(--accent);background:transparent}',
+    '.course-actions-right{display:inline-flex;align-items:center;gap:5px;flex-shrink:0;margin-left:auto;align-self:center}',
+    '.course-guide-wrap{position:relative;display:inline-flex;align-items:center;flex-shrink:0}',
+    '.course-guide-btn{display:inline-flex;align-items:center;gap:3px;min-height:22px;padding:1px 7px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);color:var(--accent-text);font-size:11px;font-weight:500;white-space:nowrap;line-height:16px}',
+    '.course-guide-btn::before{content:"§";font-family:var(--serif);font-weight:700;font-size:11px;opacity:.76}',
+    '.course-guide-btn[data-guide-state="ai"]{background:var(--accent);border-color:var(--accent);color:#FAF8F4;font-weight:600}',
+    '.course-guide-btn[data-guide-state="ai"]:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover);color:#FAF8F4}',
+    '.course-guide-btn:hover:not(:disabled){background:var(--surface);border-color:var(--accent);color:var(--accent-text)}',
+    '.course-guide-btn:disabled{color:var(--text-3);background:var(--surface);border-color:var(--border);opacity:.78;cursor:not-allowed}',
+    ':host([data-theme="dark"]) .course-guide-btn:disabled{color:#9E968A;background:#1F1D1A;border-color:rgba(236,232,223,.18);opacity:.88}',
+    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])) .course-guide-btn:disabled{color:#9E968A;background:#1F1D1A;border-color:rgba(236,232,223,.18);opacity:.88}}',
+    '.course-guide-btn:disabled::before{opacity:.42}',
+    '.course-guide-tip{position:absolute;right:0;bottom:calc(100% + 6px);width:max-content;max-width:236px;padding:5px 9px;border:1px solid rgba(250,248,244,.16);border-radius:var(--radius-sm);background:#1C1B19;color:#FAF8F4;font-size:11.5px;line-height:1.45;font-weight:400;white-space:normal;text-align:left;box-shadow:0 6px 18px rgba(0,0,0,.24);pointer-events:none;opacity:0;visibility:hidden;z-index:40;transition:opacity .14s ease,transform .14s ease,visibility .14s ease;transform:translateY(2px)}',
+    '.course-guide-tip::after{content:"";position:absolute;right:14px;top:100%;border:4px solid transparent;border-top-color:#1C1B19}',
+    ':host([data-theme="dark"]) .course-guide-tip{background:#2E2B26;color:#FAF8F4;border-color:rgba(236,232,223,.26);box-shadow:0 8px 22px rgba(0,0,0,.5)}',
+    ':host([data-theme="dark"]) .course-guide-tip::after{border-top-color:#2E2B26}',
+    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])) .course-guide-tip{background:#2E2B26;color:#FAF8F4;border-color:rgba(236,232,223,.26);box-shadow:0 8px 22px rgba(0,0,0,.5)}:host(:not([data-theme="light"])) .course-guide-tip::after{border-top-color:#2E2B26}}',
+    '.course-guide-wrap:hover .course-guide-tip,.course-guide-wrap:focus-within .course-guide-tip{opacity:1;visibility:visible;transform:translateY(0)}',
+    '.guides-live-card{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;background:var(--select-bg);border-left:2px solid var(--accent);border-radius:0 var(--radius-sm) var(--radius-sm) 0}',
+    '.guides-live-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}.guides-live-label{font-size:11px;color:var(--accent-text);font-weight:600}.guides-live-title{font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.guides-filter{border:0!important;border-bottom:1px solid var(--border-strong)!important;border-radius:0!important;background:transparent!important;padding:4px 2px!important;min-height:28px!important;font-size:12px!important}',
+    '.guides-list{display:flex;flex-direction:column}',
+    '.guide-archive-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 2px;border-bottom:1px solid var(--border)}.guide-archive-item:last-child{border-bottom:0}',
+    '.guide-archive-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}',
+    '.guide-archive-title{font-size:12.5px;font-weight:600;color:var(--text);line-height:1.4;overflow-wrap:anywhere}',
+    '.guide-archive-meta{font-size:11.5px;color:var(--text-3);display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+    '.guide-status-tag{font-weight:500}.guide-status-tag[data-status="ai"]{color:var(--accent-text)}.guide-status-tag[data-status="local"]{color:var(--text-2)}.guide-status-tag[data-status="no-subtitle"]{color:var(--text-3)}',
+    '.guide-wrong-tag{color:var(--warn);font-weight:500}',
+    '.task-current-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.task-current-main{min-width:0;flex:1}',
+    '.ai-autogen-box{padding:8px 0 2px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:3px}.ai-autogen-box .check-row{margin-bottom:0}.ai-autogen-box small{padding-left:20px;line-height:1.45}',
+    '.headline,.buttons,.row{display:flex;align-items:center;gap:6px}.headline{justify-content:space-between}.buttons{flex-wrap:wrap;margin:8px 0}.detail-actions{justify-content:space-between;margin:6px 0 2px;padding-top:6px;border-top:1px dashed var(--border)}.detail-actions button{min-height:24px;padding:2px 6px;font-size:12px}.leave-bar{margin:0 0 10px}.row{align-items:flex-start}.row label{flex:1;min-width:0}',
+    'small,.muted{font-size:12px;color:var(--text-3)}.progress{margin-top:5px;font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums}',
+    '.body{padding:12px 14px 14px;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:4px}.body>*{flex-shrink:0}',
+    '.panel-pane{display:flex;flex-direction:column;gap:8px}',
+    '.theme-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:0;border:1px solid var(--border-strong);border-radius:var(--radius-sm);overflow:hidden;background:var(--surface)}',
+    '.theme-seg button{border:0;border-right:1px solid var(--border);border-radius:0;background:transparent;color:var(--text-2);min-height:30px;padding:3px 6px;font-size:12px;font-weight:500}',
+    '.theme-seg button:last-child{border-right:0}',
+    '.theme-seg button:hover:not(:disabled){background:var(--surface-hover);color:var(--text)}',
+    '.theme-seg button[aria-pressed="true"]{background:var(--accent);color:#FAF8F4;font-weight:600}',
+    '.settings-sub-summary{font-size:11.5px;color:var(--text-3);font-variant-numeric:tabular-nums}',
+    '.settings-head-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}.settings-head-row .settings-title{margin:0}',
+    '.diag-fold{margin:4px 0 0;border:0;border-top:1px solid var(--border);padding:8px 0 0}',
+    '.diag-fold>summary{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-3);padding:2px 0}',
+    '.diag-fold>summary:hover{color:var(--text-2)}',
+    '.diag-fold>summary::after{content:"▸";font-size:11px}.diag-fold[open]>summary::after{content:"▾"}',
+    '.diag-fold-body{margin-top:8px;display:flex;flex-direction:column;gap:6px}',
+    '.status,.problem,.ui-error{padding:8px 11px;background:var(--surface);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;border-radius:0 var(--radius-sm) var(--radius-sm) 0;margin-bottom:8px;font-size:12.5px;border:0;border-left:2px solid var(--accent)}',
+    '.problem{background:var(--warn-soft);border-left:2px solid var(--warn);color:var(--warn)}.problem .buttons{margin:7px 0 0}',
+    '.ui-error{background:var(--danger-soft);border-left:2px solid var(--danger);color:var(--danger);display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.ui-error button{min-width:24px;min-height:24px;padding:0 6px;line-height:1;flex-shrink:0}',
+    'h2{font-family:var(--serif);font-size:14px;font-weight:700;margin:6px 0;color:var(--text);letter-spacing:-0.01em}p{margin:5px 0;overflow-wrap:anywhere}label{display:block;margin-bottom:8px;font-size:12px;color:var(--text-2)}',
+    'input[type=text],input[type=password],input[type=search],select{width:100%;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);color:var(--text);padding:5px 8px;min-height:29px;font-size:12.5px;transition:border-color .14s ease,box-shadow .14s ease,background .14s ease}',
+    'input::placeholder{color:var(--text-3);opacity:.9}',
+    'input[type=text]:hover:not(:disabled),input[type=password]:hover:not(:disabled),input[type=search]:hover:not(:disabled),select:hover:not(:disabled){border-color:var(--accent)}',
+    'input[type=text]:disabled,input[type=password]:disabled,input[type=search]:disabled,select:disabled{background:var(--surface);border-color:var(--border);color:var(--text-3);cursor:not-allowed;opacity:1}',
+    'input[type=checkbox]{margin:3px 0;flex-shrink:0;accent-color:var(--accent)}input[type=checkbox]:disabled{opacity:.52;cursor:not-allowed}',
+    'input:focus-visible,button:focus-visible,summary:focus-visible,select:focus-visible{outline:none;box-shadow:0 0 0 2px var(--ring)}',
+    '.course-toolbar{display:flex;align-items:center;gap:6px;margin:6px 0 4px}.course-toolbar select{width:104px;flex-shrink:0;min-height:27px;padding:2px 6px;font-size:12px;border:0;border-bottom:1px solid var(--border-strong);border-radius:0;background:transparent}.course-toolbar input{flex:1;min-width:0;min-height:27px;padding:2px 6px;font-size:12px;margin:0;border:0;border-bottom:1px solid var(--border-strong);border-radius:0;background:transparent}',
+    '.course-batch-row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:0 0 6px;padding-bottom:5px;border-bottom:1px solid var(--border)}.course-batch-row .muted{margin:0;font-size:11.5px;white-space:nowrap}.course-batch-row .buttons{margin:0;gap:2px}.course-batch-row .buttons button{min-height:22px;padding:1px 6px;font-size:11.5px;border-color:transparent;background:transparent;color:var(--text-2)}.course-batch-row .buttons button:hover:not(:disabled){background:var(--surface);color:var(--accent-text)}',
+    'article{border:0;border-top:1px solid var(--border);border-radius:0;padding:10px 4px;margin:0;background:transparent;transition:background .15s ease}article h3{font-size:13px;font-weight:600;margin:0 0 3px;overflow-wrap:anywhere;color:var(--text)}',
+    '.course{display:flex;align-items:flex-start;gap:7px;margin:0;padding:7px 2px;border-bottom:1px solid var(--border);color:var(--text)}.course:last-child{border-bottom:0}.course span{flex:1;overflow-wrap:anywhere}.course small{display:block}.course button{font-size:11.5px;min-height:22px;padding:1px 7px;flex-shrink:0}',
     'details{margin:6px 0}summary{cursor:pointer;color:var(--text-2);font-weight:500;font-size:12.5px;list-style:none}summary::-webkit-details-marker{display:none}',
-    'pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;margin:6px 0;padding:8px 10px;background:var(--surface-2);color:var(--text-2);border:1px solid var(--border);border-radius:var(--radius-xs)}',
+    'pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11.5px/1.55 var(--mono);margin:6px 0;padding:9px 11px;background:var(--surface);color:var(--text-2);border:1px solid var(--border);border-radius:var(--radius-sm)}',
     '.candidate{width:100%;text-align:left;justify-content:flex-start;overflow-wrap:anywhere;margin:4px 0}',
     '.separator{border-top:1px solid var(--border);margin-top:8px;padding-top:8px}',
-    'details[data-settings]{margin:8px 0 0;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--surface);overflow:hidden}',
-    'details[data-settings]>summary{padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--text);font-size:12.5px;font-weight:500;transition:background .14s ease}',
-    'details[data-settings]>summary:hover{background:var(--surface-2)}',
+    'details[data-settings]{margin:10px 0 0;padding:0;border:0;border-top:1px solid var(--border-strong);border-radius:0;background:transparent}',
+    'details[data-settings]>summary{padding:10px 2px;display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--text);font-size:12.5px;font-weight:600;transition:color .14s ease}',
+    'details[data-settings]>summary:hover{color:var(--accent-text)}',
     'details[data-settings]>summary::after{content:"▸";color:var(--text-3);font-size:11px}details[data-settings][open]>summary::after{content:"▾"}',
-    'details[data-settings][open]>summary{border-bottom:1px solid var(--border);background:var(--surface-2)}',
-    '.settings-sheet{padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px;background:var(--bg)}',
-    '.settings-group{margin:0;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface)}',
+    'details[data-settings][open]>summary{border-bottom:1px solid var(--border)}',
+    '.settings-sheet{padding:4px 0 4px;display:flex;flex-direction:column;gap:12px;background:transparent}',
+    '.settings-group{margin:0;padding:12px 0 0;border:0;border-top:1px solid var(--border);border-radius:0;background:transparent}.settings-group:first-child,.settings-group[data-settings-group="study"]{border-top:0;padding-top:0}',
+    '.settings-lock-note{margin:0;padding:6px 9px;background:var(--surface);border-left:2px solid var(--border-strong);font-size:12px;color:var(--text-2)}',
     '.settings-group label:last-child{margin-bottom:0}',
-    '.settings-title{font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.02em;color:var(--text-3);margin:0 0 8px}',
+    '.settings-title{font-size:11.5px;font-weight:600;letter-spacing:.04em;color:var(--text-3);margin:0 0 8px}',
     '.check-row{display:flex;align-items:center;gap:6px;margin-bottom:6px;cursor:pointer;color:var(--text);font-size:12.5px}',
-    '.diag-bar{display:flex;align-items:center;justify-content:space-between;gap:7px;margin-top:6px}.diag-actions{display:flex;gap:6px;align-items:center}.diag-actions button{min-height:26px;padding:2px 8px;font-size:12px}',
-    '.version-meta{font-size:11.5px;color:var(--text-3);display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}',
+    '.diag-bar{display:flex;align-items:center;justify-content:space-between;gap:7px;margin-top:4px}.diag-bar>button.ghost{padding-left:0}.diag-actions{display:flex;gap:6px;align-items:center}.diag-actions button{min-height:26px;padding:2px 8px;font-size:12px}',
+    '.version-meta{font-size:12px;color:var(--text-3);display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-variant-numeric:tabular-nums}',
   ].join(''));
   element('style', [
-    '.ai-privacy{font-size:11px;line-height:1.45;color:var(--accent-text);background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:var(--radius-xs);padding:6px 8px;margin:0 0 9px}',
-    '.ai-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px}',
+    '.ai-privacy-fold{margin:0 0 10px;border:0;padding:0;background:transparent}',
+    '.ai-privacy-fold>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-3);padding:2px 0}',
+    '.ai-privacy-fold>summary:hover{color:var(--text-2)}',
+    '.ai-privacy-fold>summary span:last-child{color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;font-weight:500}',
+    '.ai-privacy{font-size:12px;line-height:1.55;color:var(--text-2);background:var(--surface);border-left:2px solid var(--border-strong);border-radius:0 var(--radius-xs) var(--radius-xs) 0;padding:7px 9px;margin:6px 0 0}',
+    '.ai-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}',
     '.ai-card-head .settings-title{margin:0}',
-    '.ai-status-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:var(--radius-pill);font-size:11px;font-weight:600;border:1px solid var(--border);background:var(--surface-2);color:var(--text-3);white-space:nowrap;flex-shrink:0}',
+    '.ai-status-pill{display:inline-flex;align-items:center;gap:5px;padding:0;border:0;background:transparent;font-size:12px;font-weight:500;color:var(--text-3);white-space:nowrap;flex-shrink:0}',
     '.ai-status-dot{width:6px;height:6px;border-radius:999px;background:currentColor;flex-shrink:0}',
-    '.ai-status-pill[data-status="idle"]{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent-text)}',
-    '.ai-status-pill[data-status="testing"]{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent-text)}',
+    '.ai-status-pill[data-status="idle"]{color:var(--text-2)}',
+    '.ai-status-pill[data-status="testing"]{color:var(--accent-text)}',
     '.ai-status-pill[data-status="testing"] .ai-status-dot{animation:wdAiPulse 1.1s ease-in-out infinite}',
-    '.ai-status-pill[data-status="ok"]{background:var(--success-soft);border-color:var(--success-border);color:var(--success)}',
-    '.ai-status-pill[data-status="error"]{background:var(--danger-soft);border-color:var(--danger-border);color:var(--danger)}',
+    '.ai-status-pill[data-status="ok"]{color:var(--success)}',
+    '.ai-status-pill[data-status="error"]{color:var(--danger)}',
+    '.ai-test-head .ai-status-pill{font-size:11.5px;opacity:.85}',
     '@keyframes wdAiPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.75)}}',
     '@keyframes wdAiSpin{to{transform:rotate(360deg)}}',
-    '.ai-spinner{width:11px;height:11px;border:1.8px solid currentColor;border-right-color:transparent;border-radius:999px;display:inline-block;animation:wdAiSpin .7s linear infinite;flex-shrink:0}',
+    '.ai-spinner{width:11px;height:11px;border:1.6px solid currentColor;border-right-color:transparent;border-radius:999px;display:inline-block;animation:wdAiSpin .7s linear infinite;flex-shrink:0}',
     '.ai-form-stack{display:flex;flex-direction:column;gap:10px}',
     '.ai-field{display:flex;flex-direction:column;gap:4px}',
     '.ai-field-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}',
     '.ai-field-label{font-size:12px;font-weight:500;color:var(--text-2);margin:0;display:inline-flex;align-items:center;gap:5px}',
-    '.ai-proto-chip{font-size:10.5px;font-weight:500;padding:1px 6px;border-radius:var(--radius-pill);background:var(--surface-2);border:1px solid var(--border);color:var(--text-3)}',
-    '.ai-req-tag{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:var(--radius-pill);background:var(--warn-soft);border:1px solid var(--warn-border);color:var(--warn)}',
-    '.ai-cors-card{padding:7px 9px;border-radius:var(--radius-xs);border:1px solid var(--border);background:var(--bg);display:flex;flex-direction:column;gap:4px;margin-top:2px}',
-    '.ai-cors-card[data-cors="direct"]{border-color:var(--success-border);background:var(--success-soft)}',
-    '.ai-cors-card[data-cors="relay-needed"],.ai-cors-card[data-cors="proxy-or-relay"]{border-color:var(--warn-border);background:var(--warn-soft)}',
-    '.ai-cors-card[data-cors="custom"],.ai-cors-card[data-cors="local"]{border-color:var(--accent-border);background:var(--accent-soft)}',
+    '.ai-proto-chip{font-size:11px;font-weight:500;color:var(--text-3);font-family:var(--mono)}',
+    '.ai-req-tag{font-size:11px;font-weight:600;color:var(--warn)}',
+    '.ai-cors-card{padding:2px 0;border:0;background:transparent;display:flex;flex-direction:column;gap:1px;margin-top:2px}',
+    '.ai-cors-card[data-cors="relay-needed"],.ai-cors-card[data-cors="proxy-or-relay"]{padding:4px 0 4px 9px;border-left:2px solid var(--warn)}',
+    '.ai-cors-card[data-cors="custom"],.ai-cors-card[data-cors="local"]{padding:3px 0 3px 9px;border-left:2px solid var(--border-strong)}',
     '.ai-cors-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}',
-    '.ai-cors-badge{font-size:11px;font-weight:600;color:var(--text)}',
-    '.ai-cors-card[data-cors="direct"] .ai-cors-badge{color:var(--success)}',
-    '.ai-cors-card[data-cors="relay-needed"] .ai-cors-badge,.ai-cors-card[data-cors="proxy-or-relay"] .ai-cors-badge{color:var(--warn)}',
-    '.ai-cors-card[data-cors="custom"] .ai-cors-badge,.ai-cors-card[data-cors="local"] .ai-cors-badge{color:var(--accent-text)}',
-    '.ai-cors-endpoint{font-size:10.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text-3)}',
-    '.ai-note{display:block;margin:0;font-size:11.5px;line-height:1.45;color:var(--text-2)}',
-    '.ai-key-box{display:flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--radius-xs);background:var(--bg);transition:border-color .14s ease,box-shadow .14s ease;overflow:hidden}',
-    '.ai-key-box:hover{border-color:var(--accent-border)}',
-    '.ai-key-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 2.5px var(--ring)}',
-    '.ai-key-box input{flex:1;min-width:0;border:0;border-radius:0;background:transparent;padding:6px 8px;min-height:32px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}',
+    '.ai-cors-badge{font-size:11.5px;font-weight:500;color:var(--text-3)}',
+    '.ai-cors-card[data-cors="direct"] .ai-cors-badge{color:var(--text-3)}',
+    '.ai-cors-card[data-cors="relay-needed"] .ai-cors-badge,.ai-cors-card[data-cors="proxy-or-relay"] .ai-cors-badge{color:var(--warn);font-weight:600}',
+    '.ai-cors-card[data-cors="custom"] .ai-cors-badge,.ai-cors-card[data-cors="local"] .ai-cors-badge{color:var(--text-2)}',
+    '.ai-cors-endpoint{display:none}',
+    '.ai-note{display:block;margin:0;font-size:11.5px;line-height:1.45;color:var(--text-3)}',
+    '.ai-cors-card[data-cors="direct"] .ai-note{display:none}',
+    '.ai-key-box{display:flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);transition:border-color .14s ease,box-shadow .14s ease;overflow:hidden}',
+    '.ai-key-box:hover{border-color:var(--accent)}',
+    '.ai-key-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--ring)}',
+    '.ai-key-box input{flex:1;min-width:0;border:0;border-radius:0;background:transparent;padding:6px 8px;min-height:31px;font-family:var(--mono);font-size:12px}',
     '.ai-key-box input:focus-visible{box-shadow:none}',
-    '.ai-icon-btn{border:0;border-left:1px solid var(--border);border-radius:0;background:transparent;color:var(--text-2);min-width:34px;min-height:32px;padding:0 8px;flex-shrink:0}',
-    '.ai-icon-btn:hover:not(:disabled){background:var(--surface-2);color:var(--text);border-color:var(--border)}',
+    '.ai-icon-btn{border:0;border-left:1px solid var(--border);border-radius:0;background:transparent;color:var(--text-2);min-width:34px;min-height:31px;padding:0 8px;flex-shrink:0}',
+    '.ai-icon-btn:hover:not(:disabled){background:var(--surface);color:var(--text);border-color:var(--border)}',
     '.ai-icon-btn:focus-visible{box-shadow:inset 0 0 0 2px var(--ring)}',
-    '.ai-eye-glyph{position:relative;display:inline-block;width:16px;height:10px;border:1.5px solid currentColor;border-radius:75% 75% 75% 75% / 90% 90% 90% 90%}',
-    '.ai-eye-glyph::before{content:"";position:absolute;left:50%;top:50%;width:4px;height:4px;border-radius:999px;background:currentColor;transform:translate(-50%,-50%)}',
-    '.ai-icon-btn[data-visible="false"] .ai-eye-glyph::after{content:"";position:absolute;left:-2px;top:50%;width:18px;height:1.6px;background:currentColor;transform:translateY(-50%) rotate(-32deg);border-radius:2px}',
-    '.ai-url-input{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}',
+    '.ai-eye-glyph{position:relative;display:inline-block;width:15px;height:9px;border:1.4px solid currentColor;border-radius:75%/90%}',
+    '.ai-eye-glyph::before{content:"";position:absolute;left:50%;top:50%;width:3.5px;height:3.5px;border-radius:999px;background:currentColor;transform:translate(-50%,-50%)}',
+    '.ai-icon-btn[data-visible="false"] .ai-eye-glyph::after{content:"";position:absolute;left:-2px;top:50%;width:17px;height:1.5px;background:currentColor;transform:translateY(-50%) rotate(-32deg);border-radius:2px}',
+    '.ai-url-input{font-family:var(--mono);font-size:12px}',
     '.ai-field-error{font-size:11.5px;color:var(--danger);line-height:1.45;margin:0}',
     '.ai-inline-actions{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}',
-    '.ai-compact-btn{min-height:26px;padding:2px 9px;font-size:11.5px;border-radius:var(--radius-xs)}',
+    '.ai-compact-btn{min-height:26px;padding:2px 9px;font-size:12px;border-radius:var(--radius-sm)}',
     '.ai-model-combo{position:relative;display:flex;flex-direction:column;gap:0}',
-    '.ai-model-input-wrap{display:flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--radius-xs);background:var(--bg);transition:border-color .14s ease,box-shadow .14s ease;overflow:hidden}',
-    '.ai-model-input-wrap:hover{border-color:var(--accent-border)}',
-    '.ai-model-input-wrap:focus-within{border-color:var(--accent);box-shadow:0 0 0 2.5px var(--ring)}',
-    '.ai-model-input-wrap input{flex:1;min-width:0;border:0;border-radius:0;background:transparent;padding:6px 8px;min-height:32px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}',
+    '.ai-model-input-wrap{display:flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);transition:border-color .14s ease,box-shadow .14s ease;overflow:hidden}',
+    '.ai-model-input-wrap:hover{border-color:var(--accent)}',
+    '.ai-model-input-wrap:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--ring)}',
+    '.ai-model-input-wrap input{flex:1;min-width:0;border:0;border-radius:0;background:transparent;padding:6px 8px;min-height:31px;font-family:var(--mono);font-size:12px}',
     '.ai-model-input-wrap input:focus-visible{box-shadow:none}',
-    '.ai-model-toggle-btn{border:0;border-left:1px solid var(--border);border-radius:0;background:transparent;color:var(--text-2);min-width:30px;min-height:32px;padding:0 7px;font-size:11px;flex-shrink:0}',
-    '.ai-model-toggle-btn:hover:not(:disabled){background:var(--surface-2);color:var(--text);border-color:var(--border)}',
-    '.ai-model-current-pill{font-size:11px;color:var(--text-3);max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.ai-model-toggle-btn{border:0;border-left:1px solid var(--border);border-radius:0;background:transparent;color:var(--text-2);min-width:30px;min-height:31px;padding:0 7px;font-size:11px;flex-shrink:0}',
+    '.ai-model-toggle-btn:hover:not(:disabled){background:var(--surface);color:var(--text);border-color:var(--border)}',
+    '.ai-model-current-pill{font-size:11.5px;color:var(--text-3);max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '.ai-model-dropdown{margin-top:5px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);box-shadow:var(--shadow-panel);overflow:hidden;display:flex;flex-direction:column}',
     '.ai-model-search-bar{display:flex;align-items:center;gap:6px;padding:6px 7px;border-bottom:1px solid var(--border);background:var(--surface)}',
     '.ai-model-search-bar input{flex:1;min-width:0;min-height:26px;padding:3px 7px;font-size:12px}',
     '.ai-model-count{font-size:11px;color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}',
     '.ai-model-list{max-height:176px;overflow-y:auto;padding:4px;display:flex;flex-direction:column;gap:2px;overscroll-behavior:contain}',
     '.ai-model-option{width:100%;min-height:28px;padding:5px 8px;border:1px solid transparent;border-radius:var(--radius-xs);background:transparent;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;font-weight:400}',
-    '.ai-model-option:hover:not(:disabled),.ai-model-option[data-focused="true"]{background:var(--surface-2);border-color:var(--border)}',
-    '.ai-model-option[aria-selected="true"]{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent-text)}',
+    '.ai-model-option:hover:not(:disabled),.ai-model-option[data-focused="true"]{background:var(--surface);border-color:var(--border)}',
+    '.ai-model-option[aria-selected="true"]{background:var(--select-bg);border-color:var(--select-border);color:var(--accent-text)}',
     '.ai-model-opt-main{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}',
-    '.ai-model-opt-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-    '.ai-model-opt-sub{font-size:10.5px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-    '.ai-model-opt-tag{font-size:10px;padding:0 5px;border-radius:var(--radius-pill);background:var(--surface-2);border:1px solid var(--border);color:var(--text-3);flex-shrink:0}',
+    '.ai-model-opt-id{font-family:var(--mono);font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.ai-model-opt-sub{font-size:11px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.ai-model-opt-tag{font-size:11px;padding:0 5px;border-radius:var(--radius-xs);background:var(--surface);border:1px solid var(--border);color:var(--text-3);flex-shrink:0}',
     '.ai-model-opt-check{font-size:12px;font-weight:700;color:var(--accent-text);flex-shrink:0}',
     '.ai-model-empty{padding:10px 8px;text-align:center;font-size:12px;color:var(--text-3);display:flex;flex-direction:column;gap:6px;align-items:center}',
     '.ai-model-drop-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border-top:1px solid var(--border);background:var(--surface);font-size:11px;color:var(--text-3)}',
-    '.ai-inline-feedback{margin-top:4px;padding:8px 10px;border-radius:var(--radius-xs);border:1px solid var(--border);background:var(--surface-2);color:var(--text-2);font-size:11.5px;line-height:1.5;display:flex;flex-direction:column;gap:4px}',
-    '.ai-inline-feedback[data-tone="error"]{background:var(--danger-soft);border-color:var(--danger-border);color:var(--danger)}',
-    '.ai-inline-feedback[data-tone="warn"]{background:var(--warn-soft);border-color:var(--warn-border);color:var(--warn)}',
-    '.ai-inline-feedback[data-tone="ok"]{background:var(--success-soft);border-color:var(--success-border);color:var(--success)}',
-    '.ai-inline-feedback[data-tone="info"]{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent-text)}',
-    '.ai-fb-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:600;flex-wrap:wrap}',
-    '.ai-fb-hint{font-size:11.5px;line-height:1.45;opacity:.92;color:var(--text-2)}',
+    '.ai-inline-feedback{margin-top:3px;padding:2px 0;border:0;background:transparent;color:var(--text-3);font-size:11.5px;line-height:1.45;display:flex;flex-direction:column;gap:2px}',
+    '.ai-inline-feedback[data-tone="error"]{padding:5px 0 5px 9px;border-left:2px solid var(--danger);color:var(--danger)}',
+    '.ai-inline-feedback[data-tone="warn"]{padding:5px 0 5px 9px;border-left:2px solid var(--warn);color:var(--warn)}',
+    '.ai-inline-feedback[data-tone="ok"]{color:var(--text-3)}',
+    '.ai-inline-feedback[data-tone="info"]{color:var(--accent-text)}',
+    '.ai-fb-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:500;flex-wrap:wrap}',
+    '.ai-fb-hint{font-size:11.5px;line-height:1.45;color:var(--text-3)}',
     '.ai-inline-feedback[data-tone="error"] .ai-fb-hint{color:var(--danger)}',
     '.ai-inline-feedback[data-tone="warn"] .ai-fb-hint{color:var(--warn)}',
-    '.ai-test-card{padding:9px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);display:flex;flex-direction:column;gap:7px}',
+    '.ai-test-card{padding:8px 0 0;border:0;border-top:1px solid var(--border);background:transparent;display:flex;flex-direction:column;gap:6px}',
     '.ai-test-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
-    '.ai-test-result{padding:7px 9px;border-radius:var(--radius-xs);border:1px solid var(--border);background:var(--surface);font-size:11.5px;line-height:1.5;color:var(--text-2);display:flex;flex-direction:column;gap:3px}',
-    '.ai-test-result[data-tone="ok"]{background:var(--success-soft);border-color:var(--success-border);color:var(--success)}',
-    '.ai-test-result[data-tone="partial"]{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent-text)}',
-    '.ai-test-result[data-tone="error"]{background:var(--danger-soft);border-color:var(--danger-border);color:var(--danger)}',
-    '.ai-test-result[data-tone="info"]{background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent-text)}',
+    '.ai-test-result{padding:6px 0 6px 9px;border:0;border-left:2px solid var(--border-strong);background:transparent;font-size:12px;line-height:1.5;color:var(--text-2);display:flex;flex-direction:column;gap:2px}',
+    '.ai-test-result[data-tone="ok"]{border-left-color:var(--success);color:var(--success)}',
+    '.ai-test-result[data-tone="partial"]{border-left-color:var(--accent);color:var(--accent-text)}',
+    '.ai-test-result[data-tone="error"]{border-left-color:var(--danger);color:var(--danger)}',
+    '.ai-test-result[data-tone="info"]{border-left-color:var(--accent);color:var(--accent-text)}',
     '.ai-test-summary{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-weight:600}',
-    '.ai-test-meta{font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;opacity:.88}',
-    '.ai-test-detail{font-size:11.5px;line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}',
+    '.ai-test-meta{font-size:11.5px;font-family:var(--mono);color:var(--text-3)}',
+    '.ai-test-detail{font-size:11.5px;line-height:1.45;color:var(--text-3);overflow-wrap:anywhere}',
     '.ai-test-result[data-tone="error"] .ai-test-detail{color:var(--danger)}',
-    '.ai-advanced{margin:0;border:1px solid var(--border);border-radius:var(--radius-xs);background:var(--bg);padding:6px 9px}',
-    '.ai-advanced>summary{font-size:11.5px;color:var(--text-3);display:flex;align-items:center;justify-content:space-between;gap:6px}',
-    '.ai-advanced>summary::after{content:"▸";font-size:10px}.ai-advanced[open]>summary::after{content:"▾"}',
+    '.ai-advanced{margin:0;border:0;border-top:1px solid var(--border);background:transparent;padding:8px 0 0}',
+    '.ai-advanced>summary{font-size:12px;color:var(--text-3);display:flex;align-items:center;justify-content:space-between;gap:6px}',
+    '.ai-advanced>summary::after{content:"▸";font-size:11px}.ai-advanced[open]>summary::after{content:"▾"}',
     '.ai-advanced-body{margin-top:8px;display:flex;flex-direction:column;gap:6px}',
-    '.ai-footer-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:2px}',
+    '.ai-footer-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px}',
     '.ai-save-status{display:block;font-size:11.5px;color:var(--text-3);min-height:16px}',
-    '.kg-backdrop{position:fixed;inset:0;z-index:2147483647;background:rgba(2,6,23,.52);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px}',
-    '.kg-dialog{width:min(960px,95vw);height:min(760px,90vh);display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-modal);overflow:hidden}',
-    '.kg-head{flex-shrink:0;padding:12px 16px 10px;background:var(--surface);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px}',
-    '.kg-head-top{display:flex;align-items:center;justify-content:space-between;gap:10px}',
-    '.kg-title-wrap{display:flex;align-items:center;gap:7px;min-width:0;flex:1;flex-wrap:wrap}',
-    '.kg-title-wrap h2{margin:0;font-size:15px;font-weight:600;color:var(--text);line-height:1.35;white-space:normal;overflow:visible;overflow-wrap:anywhere}',
-    '.kg-head-controls{display:flex;align-items:center;gap:6px;flex-shrink:0}',
-    '.kg-head-row2{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
-    '.kg-badge{font-size:11px;font-weight:500;padding:2px 8px;border-radius:var(--radius-pill);background:var(--accent-soft);color:var(--accent-text);flex-shrink:0}',
-    '.kg-badge[data-tone=ai]{background:var(--success-soft);color:var(--success);border:1px solid var(--success-border);font-weight:600}',
-    '.kg-badge[data-tone=local]{background:var(--surface-2);color:var(--text-2);border:1px solid var(--border-strong);font-weight:600}',
-    '.kg-badge[data-tone=fallback]{background:var(--warn-soft);color:var(--warn);border:1px solid var(--warn-border);font-weight:600}',
-    '.kg-badge[data-tone=cache]{background:var(--cache-soft);color:var(--cache)}',
-    '.kg-badge[data-tone=scope]{background:var(--surface-2);color:var(--text-2)}',
-    '.kg-badge[data-tone=nosub]{background:var(--warn-soft);color:var(--warn);border:1px solid var(--warn-border)}',
-    '.kg-source-callout{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px;border-radius:var(--radius-md);background:var(--warn-soft);border:1px solid var(--warn-border);color:var(--warn)}',
-    '.kg-source-callout[data-tone=local]{background:var(--bg);border:1px solid var(--accent-border);border-left:3.5px solid var(--accent);color:var(--text)}',
-    '.kg-source-callout[data-tone=fallback]{background:var(--warn-soft);border:1px solid var(--warn-border);border-left:3.5px solid var(--warn);color:var(--warn)}',
-    '.kg-source-callout-body{flex:1;min-width:210px;display:flex;flex-direction:column;gap:3px}',
-    '.kg-source-callout-title{font-size:13px;font-weight:600;line-height:1.45;color:inherit;overflow-wrap:anywhere}',
-    '.kg-source-callout-desc{font-size:12px;line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}',
-    '.kg-source-callout[data-tone=fallback] .kg-source-callout-desc{color:var(--warn)}',
-    '.kg-source-callout-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;align-self:center}',
-    '.kg-card-head-right{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}',
-    '.kg-sec-fallback-note{margin:0 0 10px;padding:7px 10px;border-radius:var(--radius-xs);background:var(--warn-soft);border:1px solid var(--warn-border);color:var(--warn);font-size:12px;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
-    '.kg-meta-fold{flex-shrink:0;margin:0;border-bottom:1px solid var(--border);background:var(--bg);font-size:12px}',
-    '.kg-meta-fold>summary{padding:5px 16px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--text-3);font-weight:500}',
+    '.kg-backdrop{position:fixed;inset:0;z-index:2147483647;background:rgba(16,18,22,.56);backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;padding:20px}',
+    '.kg-dialog{width:min(1120px,94vw);height:min(760px,88vh);display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-modal);overflow:hidden;animation:wdSheetIn .18s cubic-bezier(.22,1,.36,1)}',
+    '.kg-head{flex-shrink:0;padding:15px 24px 0;background:var(--bg);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:10px}',
+    '.kg-head-top{display:flex;align-items:center;justify-content:space-between;gap:16px}',
+    '.kg-title-wrap{display:flex;align-items:baseline;gap:10px;min-width:0;flex:1;flex-wrap:wrap}',
+    '.kg-title-wrap h2{margin:0;font-family:var(--serif);font-size:19px;font-weight:700;color:var(--text);line-height:1.3;white-space:normal;overflow-wrap:anywhere}',
+    '.kg-head-controls{display:flex;align-items:center;gap:8px;flex-shrink:0}',
+    '.kg-head-row2{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}',
+    '.kg-tabs{display:inline-flex;align-items:center;gap:22px;padding:0;border:0;background:transparent}',
+    '.kg-tabs button{min-height:30px;padding:4px 0 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--text-3);font-size:13.5px;font-weight:500;margin-bottom:-1px}',
+    '.kg-tabs button:hover:not(:disabled){color:var(--text);background:transparent;border-bottom-color:var(--border-strong)}',
+    '.kg-tabs button[aria-selected=true]{background:transparent;color:var(--text);font-weight:600;border-bottom-color:var(--accent);box-shadow:none}',
+    '.kg-row2-right{display:flex;align-items:center;gap:8px;padding-bottom:8px;flex-wrap:wrap}',
+    '.kg-badge{font-size:12px;font-weight:500;padding:0;border:0;background:transparent;color:var(--text-3);flex-shrink:0}',
+    '.kg-badge[data-tone=ai]{color:var(--success);font-weight:500}',
+    '.kg-badge[data-tone=local]{color:var(--text-3)}',
+    '.kg-badge[data-tone=fallback]{color:var(--warn);font-weight:500}',
+    '.kg-badge[data-tone=cache]{color:var(--text-3);font-variant-numeric:tabular-nums}',
+    '.kg-badge[data-tone=scope]{color:var(--text-3)}',
+    '.kg-badge[data-tone=nosub]{color:var(--warn);font-weight:600}',
+    '.kg-meta-fold{position:relative;margin:0;flex-shrink:0}',
+    '.kg-meta-fold>summary{padding:3px 6px;display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-3);font-weight:400;border-radius:var(--radius-sm);font-variant-numeric:tabular-nums;white-space:nowrap}',
     '.kg-meta-fold>summary:hover{background:var(--surface);color:var(--text-2)}',
-    '.kg-meta-fold>summary::after{content:"▸";font-size:10px}.kg-meta-fold[open]>summary::after{content:"▾"}',
-    '.kg-meta-body{padding:6px 16px 10px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:6px;background:var(--surface)}',
-    '.kg-estimate{font-size:11.5px;color:var(--text-2);display:flex;flex-direction:column;gap:2px}',
-    '.kg-banner{flex-shrink:0;font-size:12px;padding:7px 16px;background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn);white-space:pre-wrap}',
-    '.kg-banner[data-tone=info]{background:var(--accent-soft);border-bottom-color:var(--accent-border);color:var(--accent-text)}',
-    '.kg-toolbar{flex-shrink:0;padding:8px 16px;border-bottom:1px solid var(--border);background:var(--bg);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
-    '.kg-tabs{display:inline-flex;gap:2px;padding:3px;border-radius:var(--radius-sm);background:var(--surface-2);border:1px solid var(--border)}',
-    '.kg-tabs button{min-height:26px;padding:2px 10px;border:0;background:transparent;color:var(--text-2);border-radius:var(--radius-xs);font-size:12px}',
-    '.kg-tabs button:hover:not(:disabled){color:var(--text);background:var(--surface-hover)}',
-    '.kg-tabs button[aria-selected=true]{background:var(--bg);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(15,23,42,.10)}',
-    '.kg-body{flex:1;min-height:0;overflow:auto;position:relative;background:var(--surface)}',
+    '.kg-meta-body{position:absolute;right:0;top:calc(100% + 6px);width:360px;max-width:80vw;z-index:30;padding:12px 14px;border:1px solid var(--border-strong);border-radius:var(--radius-md);background:var(--bg);box-shadow:var(--shadow-panel);display:flex;flex-direction:column;gap:8px}',
+    '.kg-more-menu{position:relative;margin:0}',
+    '.kg-more-menu>summary{padding:4px 10px;min-height:29px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);color:var(--text-2);font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;gap:4px}',
+    '.kg-more-menu>summary:hover{background:var(--surface);color:var(--text)}',
+    '.kg-more-panel{position:absolute;right:0;top:calc(100% + 5px);min-width:168px;z-index:30;padding:5px;border:1px solid var(--border-strong);border-radius:var(--radius-md);background:var(--bg);box-shadow:var(--shadow-panel);display:flex;flex-direction:column;gap:2px}',
+    '.kg-more-panel button{width:100%;justify-content:flex-start;border:0;background:transparent;padding:6px 10px;min-height:30px;font-size:12.5px;color:var(--text);font-weight:400}',
+    '.kg-more-panel button:hover:not(:disabled){background:var(--surface)}',
+    '.kg-more-sep{height:1px;background:var(--border);margin:4px 6px}',
+    '.kg-estimate{font-size:12px;color:var(--text-2);display:flex;flex-direction:column;gap:3px;line-height:1.5}',
+    '.kg-banner{flex-shrink:0;font-size:12.5px;padding:8px 24px;background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn);white-space:pre-wrap;line-height:1.5}',
+    '.kg-banner[data-tone=info]{background:var(--surface);border-bottom-color:var(--border);color:var(--text-2)}',
+    '.kg-workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 368px;background:var(--bg)}',
+    '.kg-workspace[data-tab="map"]{grid-template-columns:1fr}',
+    '.kg-workspace[data-tab="map"] .kg-margin-col{display:none}',
+    '.kg-body{flex:1;min-height:0;overflow-y:auto;position:relative;background:var(--bg);border-right:1px solid var(--border)}',
+    '.kg-workspace[data-tab="map"] .kg-body{border-right:0}',
     '.kg-pane{height:100%;width:100%;display:flex;flex-direction:column}',
     '.kg-svg-wrap{flex:1;min-height:0;position:relative;overflow:hidden;background:var(--bg)}.kg-svg-wrap svg{width:100%;height:100%;display:block}.kg-svg-wrap .markmap-node a{color:var(--accent-text);text-decoration:underline;cursor:pointer;font-weight:600}',
-    '.kg-engine-foot{font-size:11px;color:var(--text-3);padding:6px 14px;border-top:1px solid var(--border);background:var(--surface)}',
-    '.kg-scroll{padding:16px 20px;display:flex;flex-direction:column;gap:14px}',
-    '.kg-card{border:1px solid var(--border);border-radius:var(--radius-md);padding:14px 16px;background:var(--bg);box-shadow:0 1px 2px rgba(15,23,42,.03)}',
-    '.kg-card-course{border-color:var(--accent-border)}',
-    '.kg-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}',
-    '.kg-card-head h3{margin:0;font-size:14px;font-weight:600;color:var(--text);letter-spacing:-0.01em}',
-    '.kg-one-line{margin:0 0 10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 var(--radius-xs) var(--radius-xs) 0;font-size:13px;color:var(--text);font-weight:500;line-height:1.6;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;word-break:break-word}',
-    '.kg-theme-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 10px}.kg-theme-label{font-size:11.5px;color:var(--text-3);font-weight:500}.kg-theme-chip{font-size:11.5px;padding:2px 8px;border-radius:var(--radius-pill);background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);font-weight:500}',
-    '.kg-subhead{font-size:12px;font-weight:600;color:var(--text-3);margin:12px 0 6px;display:flex;align-items:center;justify-content:space-between}',
-    '.kg-kp-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}',
-    '.kg-kp-item{display:flex;align-items:flex-start;flex-wrap:wrap;gap:9px;padding:8px 11px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;color:var(--text);line-height:1.55;transition:background .15s ease,border-color .15s ease}',
-    '.kg-kp-num{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;margin-top:1px;border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:11px;font-weight:600;flex-shrink:0}',
-    '.kg-kp-text{flex:1;min-width:0;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;word-break:break-word;line-height:1.55}',
-    '.kg-kp-meta{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}',
-    '.kg-kp-sec-tag{font-size:11px;padding:1px 7px;border-radius:var(--radius-pill);background:var(--surface-2);color:var(--text-3);border:1px solid var(--border);white-space:nowrap}',
-    '.kg-fold-list{display:flex;flex-direction:column;gap:6px}',
-    '.kg-topic-fold{margin:0;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);padding:7px 11px}',
-    '.kg-topic-fold>summary{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;font-size:13px;color:var(--text);font-weight:500;line-height:1.45}',
-    '.kg-topic-fold>summary>span:first-child{flex:1;min-width:0;white-space:normal;overflow:visible;overflow-wrap:anywhere}',
-    '.kg-topic-fold>summary::before{content:"▸ ";font-size:11px;color:var(--accent);flex-shrink:0}.kg-topic-fold[open]>summary::before{content:"▾ "}',
-    '.kg-topic-count{font-size:11px;color:var(--text-3);font-weight:400;margin-left:auto;flex-shrink:0}',
-    '.kg-points{list-style:none;margin:6px 0 2px;padding:0}',
-    '.kg-points li{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 4px;border-top:1px dashed var(--border);font-size:12.5px;color:var(--text-2);line-height:1.5;border-radius:var(--radius-xs);transition:background .15s ease}',
-    '.kg-points li>span{flex:1;min-width:0;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;word-break:break-word}',
-    '.kg-quiz-list{display:flex;flex-direction:column;gap:8px}',
-    '.kg-quiz-item{border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;background:var(--surface)}',
-    '.kg-quiz-q{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;font-size:13px;font-weight:500;color:var(--text);line-height:1.5}',
+    '.kg-map-controls{display:inline-flex;align-items:center;gap:4px}.kg-map-controls button{min-height:28px;min-width:28px;padding:2px 8px;font-size:12px}',
+    '.kg-engine-foot{font-size:12px;color:var(--text-2);padding:8px 20px;border-top:1px solid var(--border);background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:12px}',
+    '.kg-scroll{padding:20px 26px 28px;display:flex;flex-direction:column;gap:18px}',
+    '.kg-source-callout{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:9px 26px;border:0;border-bottom:1px solid var(--warn-border);background:var(--warn-soft);color:var(--warn);margin:-20px -26px 2px}',
+    '.kg-source-callout[data-tone=local]{background:var(--surface);border-bottom:1px solid var(--border);color:var(--text-2)}',
+    '.kg-source-callout[data-tone=fallback]{background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn)}',
+    '.kg-source-callout-body{flex:1;min-width:260px;display:flex;flex-direction:column;gap:2px}',
+    '.kg-source-callout-title{font-size:12.5px;font-weight:600;line-height:1.45;color:inherit;overflow-wrap:anywhere}',
+    '.kg-source-callout-desc{font-size:12px;line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}',
+    '.kg-source-callout[data-tone=fallback] .kg-source-callout-desc{color:var(--warn)}',
+    '.kg-source-callout-actions{display:flex;align-items:center;gap:10px;flex-shrink:0;flex-wrap:nowrap}',
+    '.kg-source-callout-actions button{min-height:26px;padding:2px 6px;font-size:12px;border-color:transparent;background:transparent;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}',
+    '.kg-source-callout-actions button.primary{color:var(--accent-text);font-weight:600;background:transparent;border-color:transparent}',
+    '.kg-source-callout[data-tone=fallback] .kg-source-callout-actions button.primary{color:var(--warn)}',
+    '.kg-source-callout-actions button:hover:not(:disabled){background:rgba(0,0,0,.04)}',
+    '.kg-card{border:0;border-top:1px solid var(--border);border-radius:0;padding:16px 0 4px;background:transparent;box-shadow:none}.kg-card:first-child,.kg-source-callout+.kg-card{border-top:0;padding-top:0}',
+    '.kg-card-course{border-top:0;padding-top:0}',
+    '.kg-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:8px;border-bottom:1px solid var(--border);margin-bottom:12px}',
+    '.kg-card-head h3{margin:0;font-family:var(--serif);font-size:16.5px;font-weight:700;color:var(--text);letter-spacing:-0.01em;line-height:1.35}',
+    '.kg-card-head-right{display:inline-flex;align-items:center;gap:12px;flex-shrink:0;flex-wrap:wrap;font-size:12px;color:var(--text-3)}',
+    '.kg-sec-fallback-note{margin:0 0 10px;padding:6px 10px;border-left:2px solid var(--warn);background:var(--warn-soft);color:var(--warn);font-size:12px;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
+    '.kg-one-line{margin:0 0 12px;padding:0;border:0;background:transparent;font-size:14px;color:var(--text);font-weight:400;line-height:1.72;white-space:normal;overflow-wrap:anywhere}',
+    '.kg-theme-bar{display:flex;align-items:center;flex-wrap:wrap;gap:4px 0;margin:0 0 12px}.kg-theme-label{display:none}.kg-theme-chip{font-size:12px;padding:0;border:0;background:transparent;color:var(--text-3);font-weight:400}.kg-theme-chip+.kg-theme-chip::before{content:" · ";color:var(--border-strong);margin:0 6px}',
+    '.kg-subhead{font-size:12px;font-weight:600;letter-spacing:.05em;color:var(--text-3);margin:14px 0 6px;display:flex;align-items:center;justify-content:space-between}',
+    '.kg-kp-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}',
+    '.kg-kp-item{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;padding:11px 8px;background:transparent;border:0;border-top:1px solid var(--border);border-radius:0;font-size:14px;color:var(--text);line-height:1.68;transition:background .15s ease}',
+    '.kg-kp-num{display:inline-block;min-width:22px;font-family:var(--mono);font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums;flex-shrink:0}',
+    '.kg-kp-text{flex:1;min-width:200px;white-space:normal;overflow-wrap:anywhere;line-height:1.68}',
+    '.kg-kp-meta{display:inline-flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}',
+    '.kg-kp-sec-tag{font-size:11.5px;color:var(--text-3);white-space:nowrap}',
+    '.kg-fold-list{display:flex;flex-direction:column}',
+    '.kg-topic-fold{margin:0;border:0;border-top:1px solid var(--border);border-radius:0;background:transparent;padding:9px 4px}',
+    '.kg-topic-fold>summary{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:13.5px;color:var(--text);font-weight:600;line-height:1.5}',
+    '.kg-topic-fold>summary>span:first-child{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}',
+    '.kg-topic-fold>summary::before{content:"▸ ";font-size:11px;color:var(--accent-text);flex-shrink:0}.kg-topic-fold[open]>summary::before{content:"▾ "}',
+    '.kg-topic-count{font-size:12px;color:var(--text-3);font-weight:400;margin-left:auto;flex-shrink:0;font-variant-numeric:tabular-nums}',
+    '.kg-points{list-style:none;margin:6px 0 2px 14px;padding:0}',
+    '.kg-points li{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:7px 4px;border-top:1px dashed var(--border);font-size:13.5px;color:var(--text-2);line-height:1.6;transition:background .15s ease}',
+    '.kg-points li>span{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}',
+    '.kg-quiz-list{display:flex;flex-direction:column}',
+    '.kg-quiz-item{border:0;border-top:1px solid var(--border);padding:11px 2px;background:transparent}',
+    '.kg-quiz-q{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:14px;font-weight:500;color:var(--text);line-height:1.6}',
     '.kg-quiz-q>span{flex:1;min-width:0;overflow-wrap:anywhere}',
-    '.kg-quiz-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}',
-    '.kg-quiz-ans{margin-top:8px;padding:7px 10px;background:var(--success-soft);border-left:3px solid var(--success);border-radius:0 var(--radius-xs) var(--radius-xs) 0;font-size:12.5px;color:var(--success);line-height:1.55;overflow-wrap:anywhere}',
-    '.kg-glossary-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:10px}',
-    '.kg-term-card{border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;background:var(--surface);display:flex;flex-direction:column;gap:5px;min-width:0}',
-    '.kg-term-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}.kg-term-title-wrap{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}.kg-term-head strong{font-size:13px;color:var(--text);overflow-wrap:anywhere}',
-    '.kg-term-tag{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:var(--radius-pill);background:var(--surface-2);color:var(--text-3);border:1px solid var(--border)}',
-    '.kg-term-tag[data-core="true"]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent-border)}',
-    '.kg-term-def{font-size:12.5px;color:var(--text-2);margin:0;line-height:1.55;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;word-break:break-word}',
-    '.kg-timeline-item{display:flex;align-items:flex-start;gap:10px;padding:7px 0;border-bottom:1px dashed var(--border);font-size:12.5px}.kg-timeline-item:last-child{border-bottom:0}',
-    '.kg-timeline-text{flex:1;min-width:0;color:var(--text-2);overflow-wrap:anywhere;line-height:1.55}',
-    '.kg-time-btn{min-height:24px;padding:1px 8px;font-size:11px;font-variant-numeric:tabular-nums;border-radius:var(--radius-pill);background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent-border);flex-shrink:0}',
-    '.kg-mini-btn{min-height:24px;padding:2px 8px;font-size:11.5px;flex-shrink:0}',
-    '.kg-md-pane{padding:14px 18px}.kg-md-pane pre{margin:0;max-height:100%;overflow:auto}',
-    '.kg-sec-picker-wrap{display:flex;align-items:center;gap:6px;min-width:0;flex:1}.kg-sec-picker{width:100%;max-width:300px;min-width:0;padding:3px 8px;font-size:12px;min-height:28px}',
-    '@media (max-width:600px){.kg-backdrop{padding:8px}.kg-dialog{width:100vw;height:94dvh;border-radius:var(--radius-md)}.kg-scroll{padding:12px}.kg-sec-picker-wrap{flex:1 1 100%}.kg-sec-picker{max-width:100%}.kg-kp-item{flex-wrap:wrap}.kg-glossary-grid{grid-template-columns:1fr}}',
-    '.kg-qa-dock{flex-shrink:0;border-top:1px solid var(--border);background:var(--bg);display:flex;flex-direction:column}',
-    '.kg-qa-bar{padding:7px 16px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--surface);border-bottom:1px solid var(--border);font-size:12px;color:var(--text-2)}.kg-qa-bar strong{font-size:12.5px;color:var(--text);font-weight:600}',
-    '.kg-qa-thread{max-height:210px;overflow-y:auto;padding:10px 16px;display:flex;flex-direction:column;gap:8px;background:var(--surface);border-bottom:1px solid var(--border)}',
-    '.kg-qa-msg{padding:8px 12px;border-radius:var(--radius-md);font-size:12.5px;line-height:1.55;max-width:88%;overflow-wrap:anywhere}',
-    '.kg-qa-msg[data-role=user]{align-self:flex-end;background:var(--accent);color:#fff}',
-    '.kg-qa-msg[data-role=assistant]{align-self:flex-start;background:var(--bg);border:1px solid var(--border);color:var(--text)}',
-    '.kg-qa-cites{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}',
-    '.kg-qa-cite{display:inline-flex;align-items:center;gap:4px;font-size:11px;min-height:22px;padding:1px 8px;border-radius:var(--radius-pill);background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent-text)}',
-    '.kg-inline-time{display:inline;min-height:0;padding:0 5px;margin:0 2px;font-size:11.5px;font-weight:600;border-radius:4px;vertical-align:baseline;background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent-text)}',
-    '.kg-qa-meta{font-size:11px;color:var(--text-3);margin-top:4px}',
-    '.kg-qa-noai{padding:6px 16px;background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}',
-    '.kg-qa-nosub{padding:6px 16px;background:var(--surface-2);border-bottom:1px solid var(--border);color:var(--text-3);font-size:12px}',
-    '.kg-qa-input-row{padding:8px 16px;display:flex;align-items:center;gap:8px;background:var(--bg)}.kg-qa-input-row input{flex:1;min-width:0;padding:6px 10px}.kg-qa-input-row input:disabled{background:var(--surface-2);color:var(--text-3);cursor:not-allowed}',
-    '.kg-score-bar{padding:10px 14px;border-radius:var(--radius-sm);background:var(--success-soft);border:1px solid var(--success-border);color:var(--success);font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
-    '.kg-opt-list{display:flex;flex-direction:column;gap:6px;margin:8px 0}',
-    '.kg-opt-row{display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);cursor:pointer;margin:0;font-size:12.5px;color:var(--text);transition:border-color .14s ease,background .14s ease}',
-    '.kg-opt-row:hover{border-color:var(--accent-border);background:var(--surface-hover)}',
+    '.kg-quiz-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}',
+    '.kg-quiz-ans{margin-top:8px;padding:8px 12px;background:var(--surface);border-left:2px solid var(--success);border-radius:0 var(--radius-sm) var(--radius-sm) 0;font-size:13.5px;color:var(--text);line-height:1.65;overflow-wrap:anywhere}',
+    '.kg-glossary-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:14px 20px}',
+    '.kg-term-card{border:0;border-top:1px solid var(--border);padding:10px 0 2px;background:transparent;display:flex;flex-direction:column;gap:4px;min-width:0}',
+    '.kg-term-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap}.kg-term-title-wrap{display:inline-flex;align-items:baseline;gap:7px;min-width:0;flex-wrap:wrap}.kg-term-head strong{font-size:13.5px;color:var(--text);overflow-wrap:anywhere}',
+    '.kg-term-tag{font-size:11.5px;font-weight:500;color:var(--text-3)}',
+    '.kg-term-tag[data-core="true"]{color:var(--accent-text);font-weight:600}',
+    '.kg-term-def{font-size:13px;color:var(--text-2);margin:0;line-height:1.62;white-space:normal;overflow-wrap:anywhere}',
+    '.kg-timeline-item{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;padding:9px 6px;border-bottom:1px solid var(--border);font-size:13.5px}.kg-timeline-item:last-child{border-bottom:0}',
+    '.kg-timeline-text{flex:1;min-width:0;color:var(--text);overflow-wrap:anywhere;line-height:1.65}',
+    '.kg-timeline-seg-badge{font-size:12px;font-family:var(--mono);font-weight:500;color:var(--accent-text);font-variant-numeric:tabular-nums;flex-shrink:0}',
+    '.kg-time-btn,.kg-cite-btn{min-height:24px;padding:1px 4px;font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums;border:0;border-bottom:1px solid var(--accent-border);border-radius:0;background:transparent;color:var(--accent-text);flex-shrink:0;font-weight:500}',
+    '.kg-cite-btn:hover:not(:disabled){background:var(--accent-soft);border-bottom-color:var(--accent)}',
+    '.kg-cite-btn[data-cite-active="true"],.kg-inline-cite[data-cite-active="true"]{background:var(--accent);border-color:var(--accent);color:#FAF8F4;border-radius:var(--radius-xs);padding:1px 7px;font-weight:500}',
+    '.kg-cite-unverified,.kg-inline-cite.kg-cite-unverified{background:transparent;border:0;border-bottom:1px dashed var(--warn);border-radius:0;color:var(--warn);font-family:var(--sans);font-weight:600;padding:1px 3px}',
+    '.kg-cite-unverified:hover:not(:disabled){background:var(--warn-soft);color:var(--warn)}',
+    '.kg-cite-unverified[data-cite-active="true"]{background:var(--warn);color:#FAF8F4;border-radius:var(--radius-xs);padding:1px 7px}',
+    '.kg-inline-cite{display:inline;min-height:0;padding:0 3px;margin:0 2px;font-family:var(--mono);font-size:12px;font-weight:500;border:0;border-bottom:1px solid var(--accent-border);border-radius:0;vertical-align:baseline;background:transparent;color:var(--accent-text)}',
+    '[data-cite-highlighted="true"]{background:var(--select-bg)!important;border-top-color:var(--select-border)!important}',
+    '.kg-kp-item[data-cite-highlighted="true"] .kg-kp-num{color:var(--accent-text);font-weight:600}',
+    '.kg-mini-btn{min-height:26px;padding:2px 9px;font-size:12px;flex-shrink:0}',
+    '.kg-md-pane{padding:18px 24px}.kg-md-pane pre{margin:0;max-height:100%;overflow:auto}',
+    '.kg-sec-picker-wrap{display:flex;align-items:center;gap:6px;min-width:0}.kg-sec-picker{width:auto;min-width:170px;max-width:240px;padding:4px 9px;font-size:12.5px;min-height:29px;border:0;border-bottom:1px solid var(--border-strong);border-radius:var(--radius-xs) var(--radius-xs) 0 0;background:var(--surface)}',
+    '.kg-margin-col{background:var(--surface);display:flex;flex-direction:column;min-height:0;overflow:hidden}',
+    '.kg-margin-evidence{flex:0 1 auto;max-height:54%;overflow-y:auto;padding:16px 20px 14px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:10px}',
+    '.kg-margin-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--border);font-size:12.5px;color:var(--text-3)}',
+    '.kg-margin-label-row strong{color:var(--text);font-weight:600}',
+    '.kg-margin-empty{font-size:12.5px;line-height:1.65;color:var(--text-3);padding:6px 0}',
+    '.kg-evidence-slot{width:100%;animation:wdMarginFade .16s ease}',
+    '.kg-evidence-card{border:0;background:transparent;color:var(--text);padding:0;font-size:13px;line-height:1.68;display:flex;flex-direction:column;gap:10px}',
+    '.kg-evidence-card.kg-evidence-unverified{border-left:2px solid var(--warn);padding-left:12px;color:var(--warn)}',
+    '.kg-ev-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;font-family:var(--mono);color:var(--text-3)}',
+    '.kg-ev-verified-tag{font-family:var(--sans);color:var(--success);font-weight:600}',
+    '.kg-ev-neighbor{padding:2px 0 2px 13px;border-left:1px solid var(--border-strong);color:var(--text-3);font-size:12.5px;line-height:1.6}',
+    '.kg-ev-neighbor span{display:block;font-size:11.5px;font-family:var(--mono);font-weight:600;margin-bottom:2px;color:var(--text-2)}',
+    '.kg-ev-current{padding:2px 0 2px 13px;border-left:2px solid var(--accent);background:transparent;color:var(--text);font-size:13.5px;line-height:1.72}',
+    '.kg-ev-current span{display:none}',
+    '.kg-ev-current mark{background:var(--mark);color:var(--mark-text);padding:1px 3px;border-radius:2px;font-weight:500}',
+    '.kg-ev-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px}',
+    '.kg-ev-unverified-detail{padding:8px 0 0;border:0;border-top:1px dashed var(--border-strong);border-radius:0;background:transparent;color:var(--text-2);font-size:12.5px;line-height:1.62;display:flex;flex-direction:column;gap:5px}',
+    '.kg-qa-dock{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--surface)}',
+    '.kg-qa-bar{flex-shrink:0;padding:10px 20px 6px;display:flex;flex-direction:column;align-items:stretch;gap:4px;font-size:12px;color:var(--text-3)}.kg-qa-bar strong{font-size:12.5px;color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}.kg-qa-bar-sub{display:flex;align-items:center;justify-content:space-between;gap:6px}.kg-qa-bar .diag-actions{flex-wrap:nowrap;gap:4px;flex-shrink:0;margin-left:auto}.kg-qa-bar .diag-actions button{white-space:nowrap;flex-shrink:0;min-height:22px;padding:1px 6px;font-size:11.5px}',
+    '.kg-qa-thread{flex:1;min-height:0;overflow-y:auto;padding:4px 20px 10px;display:flex;flex-direction:column;gap:10px;background:transparent}',
+    '.kg-qa-msg{padding:2px 0;font-size:13px;line-height:1.62;overflow-wrap:anywhere}',
+    '.kg-qa-msg[data-role=user]{padding-left:10px;border-left:2px solid var(--border-strong);color:var(--text);font-weight:500}',
+    '.kg-qa-msg[data-role=assistant]{color:var(--text-2)}',
+    '.kg-qa-cites{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}',
+    '.kg-qa-cite{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-family:var(--mono);min-height:22px;padding:1px 6px;border-radius:var(--radius-xs);background:var(--bg);border:1px solid var(--border-strong);color:var(--accent-text)}',
+    '.kg-qa-cite:hover:not(:disabled){border-color:var(--accent)}',
+    '.kg-inline-time{display:inline;min-height:0;padding:0 3px;margin:0 2px;font-family:var(--mono);font-size:12px;font-weight:500;border:0;border-bottom:1px solid var(--accent-border);border-radius:0;vertical-align:baseline;background:transparent;color:var(--accent-text)}',
+    '.kg-qa-meta{font-size:11.5px;color:var(--text-3);margin-top:4px}',
+    '.kg-qa-noai{margin:0 20px 8px;padding:7px 10px;background:var(--warn-soft);border-left:2px solid var(--warn);color:var(--warn);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}',
+    '.kg-qa-nosub{margin:0 20px 8px;padding:6px 0;color:var(--text-3);font-size:12px}',
+    '.kg-qa-input-row{flex-shrink:0;padding:10px 20px 14px;display:flex;align-items:center;gap:8px;border-top:1px solid var(--border);background:var(--surface)}.kg-qa-input-row input{flex:1;min-width:0;padding:6px 10px;background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--radius-sm)}.kg-qa-input-row input:disabled{background:var(--surface-2);color:var(--text-3);cursor:not-allowed}.kg-qa-input-row button{flex-shrink:0;min-height:31px;padding:4px 12px}',
+    '.kg-qa-session-wrap{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;flex:1;min-width:0;overflow:hidden}',
+    '.kg-qa-session-select{width:auto;max-width:140px;min-height:22px;padding:1px 6px;font-size:11.5px;flex-shrink:0}',
+    '.kg-score-bar{padding:10px 14px;border-left:2px solid var(--success);background:var(--surface);color:var(--text);font-size:13.5px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}',
+    '.kg-opt-list{display:flex;flex-direction:column;gap:6px;margin:10px 0}',
+    '.kg-opt-row{display:flex;align-items:center;gap:8px;padding:8px 11px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);cursor:pointer;margin:0;font-size:13.5px;color:var(--text);transition:border-color .14s ease,background .14s ease}',
+    '.kg-opt-row:hover{border-color:var(--border-strong);background:var(--surface)}',
     '.kg-opt-row[data-grade=correct]{background:var(--success-soft);border-color:var(--success-border);color:var(--success)}',
     '.kg-opt-row[data-grade=wrong]{background:var(--danger-soft);border-color:var(--danger-border);color:var(--danger)}',
     '.kg-short-input{margin:8px 0 4px}',
-    '.kg-explain-fold{margin:8px 0 0;border:1px solid var(--border);border-radius:var(--radius-sm);padding:7px 10px;background:var(--surface)}.kg-explain-fold summary{font-size:12px;color:var(--text-2)}.kg-explain-body{margin-top:6px;font-size:12.5px;color:var(--text-2);display:flex;flex-direction:column;gap:5px}',
-    '.kg-nosub-box{padding:12px 14px;border-radius:var(--radius-sm);background:var(--warn-soft);border:1px solid var(--warn-border);color:var(--warn);font-size:12.5px;line-height:1.55;margin:4px 0}.kg-nosub-box strong{display:block;font-size:13px;margin-bottom:3px}',
-    '.kg-skipped-box{margin-top:8px;padding:7px 10px;border-radius:var(--radius-xs);background:var(--surface);border:1px solid var(--border);color:var(--text-2);font-size:12px}',
-    '.kg-diag-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px}.kg-diag-pre{max-height:130px;overflow:auto;margin:4px 0 0;font-size:11px}',
-    '.kg-cite-btn{min-height:24px;padding:1px 8px;font-size:11px;font-variant-numeric:tabular-nums;border-radius:var(--radius-pill);background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent-border);flex-shrink:0}',
-    '.kg-cite-btn[data-cite-active="true"],.kg-inline-cite[data-cite-active="true"]{background:#fef08a;border-color:#ca8a04;color:#713f12;font-weight:600}',
-    '.kg-cite-unverified,.kg-inline-cite.kg-cite-unverified{background:var(--warn-soft);border:1px dashed var(--warn-border);color:var(--warn);font-weight:600}',
-    '.kg-cite-unverified:hover:not(:disabled){background:var(--danger-soft);border-color:var(--danger-border);color:var(--danger)}',
-    '.kg-inline-cite{display:inline;min-height:0;padding:0 5px;margin:0 2px;font-size:11.5px;font-weight:600;border-radius:4px;vertical-align:baseline;background:var(--accent-soft);border:1px solid var(--accent-border);color:var(--accent-text)}',
-    '[data-cite-highlighted="true"]{background:rgba(254,240,138,.42)!important;border-color:#eab308!important}',
-    '.kg-evidence-slot{flex:1 0 100%;width:100%;margin-top:6px}',
-    '.kg-evidence-card{border:1px solid #eab308;border-left:3.5px solid #ca8a04;border-radius:var(--radius-sm);background:#fefce8;color:#422006;padding:9px 11px;font-size:12px;line-height:1.55;display:flex;flex-direction:column;gap:6px}',
-    ':host([data-theme="dark"]) .kg-evidence-card{background:rgba(234,179,8,.14);border-color:rgba(250,204,21,.45);color:#fef9c3}',
-    ':host([data-theme="dark"]) [data-cite-highlighted="true"]{background:rgba(234,179,8,.18)!important;border-color:rgba(250,204,21,.55)!important}',
-    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])) .kg-evidence-card{background:rgba(234,179,8,.14);border-color:rgba(250,204,21,.45);color:#fef9c3}:host(:not([data-theme="light"])) [data-cite-highlighted="true"]{background:rgba(234,179,8,.18)!important;border-color:rgba(250,204,21,.55)!important}}',
-    '.kg-evidence-card.kg-evidence-unverified{background:var(--warn-soft);border:1px dashed var(--warn-border);border-left:3.5px solid var(--danger);color:var(--warn)}',
-    '.kg-ev-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;font-weight:600}',
-    '.kg-ev-neighbor{padding:5px 8px;border-radius:var(--radius-xs);background:rgba(15,23,42,.04);color:var(--text-3);font-size:11.5px;line-height:1.5}',
-    '.kg-ev-neighbor span{display:block;font-size:10.5px;font-weight:600;margin-bottom:2px}',
-    '.kg-ev-current{padding:7px 9px;border-radius:var(--radius-xs);background:rgba(254,240,138,.72);border:1px solid rgba(202,138,4,.45);color:#422006;font-size:12.5px;line-height:1.6}',
-    ':host([data-theme="dark"]) .kg-ev-current{background:rgba(250,204,21,.22);color:#fefce8}',
-    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])) .kg-ev-current{background:rgba(250,204,21,.22);color:#fefce8}}',
-    '.kg-ev-current span{display:block;font-size:11px;font-weight:600;margin-bottom:2px;opacity:.85}',
-    '.kg-ev-current mark{background:#fde047;color:#422006;padding:0 2px;border-radius:3px;font-weight:600}',
-    '.kg-ev-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}',
-    '.kg-ev-unverified-detail{padding:6px 8px;border-radius:var(--radius-xs);background:var(--bg);border:1px solid var(--border);color:var(--text-2);font-size:11.5px;line-height:1.5;display:flex;flex-direction:column;gap:3px}',
-    '.kg-timeline-item{display:flex;align-items:flex-start;flex-wrap:wrap;gap:8px;padding:7px 6px;border-bottom:1px dashed var(--border);font-size:12.5px;border-radius:var(--radius-xs)}',
-    '.kg-timeline-seg-badge{font-size:11px;font-weight:600;padding:1px 7px;border-radius:var(--radius-pill);background:var(--surface-2);color:var(--text-2);border:1px solid var(--border);font-variant-numeric:tabular-nums;flex-shrink:0}',
-    '.kg-qa-session-wrap{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-    '.kg-qa-session-select{width:auto;max-width:190px;min-height:24px;padding:1px 6px;font-size:11.5px}',
-    '.kg-wrong-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px}',
-    '.ai-storage-warn{font-size:11.5px;line-height:1.5;color:var(--warn);background:var(--warn-soft);border:1px solid var(--warn-border);border-radius:var(--radius-xs);padding:6px 9px;margin:0 0 8px}',
+    '.kg-explain-fold{margin:10px 0 0;border:0;border-top:1px solid var(--border);padding:8px 0 0;background:transparent}.kg-explain-fold summary{font-size:12.5px;color:var(--text-2)}.kg-explain-body{margin-top:6px;font-size:13px;color:var(--text-2);display:flex;flex-direction:column;gap:5px;line-height:1.65}',
+    '.kg-nosub-box{padding:11px 14px;border-left:2px solid var(--warn);background:var(--warn-soft);color:var(--warn);font-size:13px;line-height:1.6;margin:4px 0}.kg-nosub-box strong{display:block;font-size:13.5px;margin-bottom:3px}',
+    '.kg-skipped-box{margin-top:10px;padding:6px 0;color:var(--text-3);font-size:12px}',
+    '.kg-diag-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px}.kg-diag-pre{max-height:150px;overflow:auto;margin:4px 0 0;font-size:11px}',
+    '.kg-wrong-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px}',
+    '.ai-storage-warn{font-size:12px;line-height:1.5;color:var(--warn);background:var(--warn-soft);border-left:2px solid var(--warn);padding:6px 9px;margin:0 0 8px}',
   ].join(''));
   const shell = element('section'); shell.setAttribute('aria-label', '网大助手');
   element('style', [
-    '.task-head{display:flex;align-items:flex-start;gap:7px}.task-head h3{flex:1;min-width:0}.sort-actions{display:flex;gap:4px;flex-shrink:0}.sort-actions button{min-width:26px;min-height:26px;padding:2px 6px;font-size:12px;line-height:1}.sort-handle{cursor:grab}.sort-handle:active{cursor:grabbing}article[data-drop=before]{border-top:2px solid var(--accent)}article[data-drop=after]{border-bottom:2px solid var(--accent)}article[data-dragging]{opacity:.55}',
-    '.filter-input{margin:0 0 6px}',
-    'article[data-state=active]{background:var(--accent-soft);border-color:var(--accent-border);box-shadow:inset 3px 0 var(--accent)}article[data-state=completed]{background:var(--surface-2);border-color:var(--border);color:var(--text-3)}article[data-state=attention]{background:var(--warn-soft);border-color:var(--warn-border)}',
+    '.task-head{display:flex;align-items:flex-start;gap:7px}.task-head h3{flex:1;min-width:0}.sort-actions{display:flex;gap:3px;flex-shrink:0;opacity:.62;transition:opacity .15s ease}article:hover .sort-actions,article:focus-within .sort-actions{opacity:1}.sort-actions button{min-width:22px;min-height:22px;padding:1px 4px;font-size:11px;line-height:1;border-radius:var(--radius-xs);border-color:var(--border);color:var(--text-2)}.sort-handle{cursor:grab}.sort-handle:active{cursor:grabbing}article[data-drop=before]{border-top:2px solid var(--accent)}article[data-drop=after]{border-bottom:2px solid var(--accent)}article[data-dragging]{opacity:.55}',
+    '.filter-input{margin:0}',
+    'article[data-state=active]{background:var(--select-bg);margin:0 -6px;padding:10px 10px 10px 12px;border-top-color:var(--select-border);box-shadow:inset 2px 0 var(--accent)}article[data-state=completed]{color:var(--text-3)}article[data-state=completed] h3{color:var(--text-3)}article[data-state=attention]{background:var(--warn-soft);margin:0 -6px;padding:10px 10px;border-top-color:var(--warn-border)}',
     '.task-priority{margin:2px 0 4px}.task-current{font-size:12px;color:var(--accent-text);white-space:pre-wrap;margin:6px 0}',
-    '.course[data-state=active]{background:var(--accent-soft);border-radius:var(--radius-xs);padding:8px;border-left:3px solid var(--accent)}.course[data-state=active]>span>span,.course[data-state=active] small{color:var(--accent-text)}.course[data-state=active]>span>span{font-weight:600}.course[data-state=completed]{color:var(--text-3)}.course[data-state=attention] small{color:var(--warn)}',
-    'progress{display:block;width:100%;height:4px;margin:6px 0 8px;border:0;border-radius:999px;overflow:hidden;background:var(--surface-2);accent-color:var(--accent)}progress::-webkit-progress-bar{background:var(--surface-2)}progress::-webkit-progress-value{background:var(--accent);border-radius:999px}progress::-moz-progress-bar{background:var(--accent)}article[data-state=completed] progress{accent-color:var(--text-3)}article[data-state=completed] progress::-webkit-progress-value{background:var(--text-3)}.course progress{margin-bottom:2px}.playback-time{margin-top:4px;font-variant-numeric:tabular-nums}.completed-actions{margin:6px 0}',
-    '.compact-course,.course-caption,.current-name,.task-head h3{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.course>span{min-width:0}.one-line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.current-name{font-weight:600}.task-current small{color:inherit}.compact-notice{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}.task-current .playback-time{margin-top:3px}.task-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0}.task-meta p{margin:0;flex:1;min-width:0;font-size:12px;color:var(--text-2)}.detail-toggle{min-height:26px;padding:2px 8px;font-size:12px;flex-shrink:0}',
+    '.course[data-state=active]{background:var(--bg);border:0;border-left:2px solid var(--accent);border-bottom:1px solid var(--border);border-radius:0;padding:7px 6px 7px 10px}.course[data-state=active]>span>span,.course[data-state=active] small{color:var(--accent-text)}.course[data-state=active]>span>span{font-weight:600}.course[data-state=completed]{color:var(--text-3)}.course[data-state=attention] small{color:var(--warn)}',
+    'progress{display:block;width:100%;height:3px;margin:6px 0 8px;border:0;border-radius:2px;overflow:hidden;background:var(--surface-2);accent-color:var(--accent)}progress::-webkit-progress-bar{background:var(--surface-2)}progress::-webkit-progress-value{background:var(--accent);border-radius:2px}progress::-moz-progress-bar{background:var(--accent)}article[data-state=completed] progress{accent-color:var(--border-strong)}article[data-state=completed] progress::-webkit-progress-value{background:var(--border-strong)}article[data-state=completed] progress::-moz-progress-bar{background:var(--border-strong)}.course progress{margin-bottom:2px}.playback-time{margin-top:3px;font-family:var(--mono);font-size:11.5px;font-variant-numeric:tabular-nums}.completed-actions{margin:6px 0}',
+    '.compact-course,.course-caption,.current-name,.task-head h3{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.course>span{min-width:0}.one-line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.current-name{font-weight:600}.task-current small{color:inherit}.compact-notice{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--warn)}.task-current .playback-time{margin-top:3px}.task-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0}.task-meta p{margin:0;flex:1;min-width:0;font-size:12px;color:var(--text-2)}.detail-toggle{min-height:26px;padding:2px 8px;font-size:12px;flex-shrink:0}',
   ].join(''));
   const header = element('header', '', shell);
   const headline = element('div', '', header); headline.className = 'headline';
@@ -326,6 +405,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   element('strong', '网大助手', title);
   const headerButtons = element('div', '', headline); headerButtons.className = 'row';
   const busy = new Set(); const editors = new Set(); let adding = false; let starting = false; let reordering = false; let draggedTaskId = null;
+  let panelTab = 'queue';
   let pendingRemoveId = null; let pendingRemoveTimer = null; let windowSavedTimer = null; let copyDiagTimer = null;
   let latest = controller.getState();
   const clearRemoveConfirm = () => { if (pendingRemoveTimer !== null) { win.clearTimeout(pendingRemoveTimer); pendingRemoveTimer = null; } pendingRemoveId = null; };
@@ -334,12 +414,6 @@ export function createPanel(win, controller, version, knowledge = null) {
     if (windowSavedTimer !== null) { win.clearTimeout(windowSavedTimer); windowSavedTimer = null; }
     if (copyDiagTimer !== null) { win.clearTimeout(copyDiagTimer); copyDiagTimer = null; }
   };
-  const body = element('div', '', shell); body.className = 'body'; body.hidden = true;
-  const uiErrorBox = element('div', '', body); uiErrorBox.className = 'ui-error'; uiErrorBox.setAttribute('role', 'alert'); uiErrorBox.hidden = true;
-  const uiErrorText = element('span', '', uiErrorBox);
-  const closeUiError = element('button', '×', uiErrorBox); closeUiError.type = 'button'; closeUiError.className = 'ghost'; closeUiError.setAttribute('aria-label', '关闭提示');
-  closeUiError.addEventListener('click', () => { uiErrorBox.hidden = true; uiErrorText.textContent = ''; });
-  const showUiError = text => { uiErrorText.textContent = text; uiErrorBox.hidden = false; body.scrollTop = 0; };
   const button = (action, text, parent, handler, edit = true) => {
     const node = element('button', text, parent); node.type = 'button'; node.dataset.action = action;
     if (edit) editors.add(node);
@@ -351,6 +425,34 @@ export function createPanel(win, controller, version, knowledge = null) {
     });
     return node;
   };
+  const panelNav = element('nav', '', shell); panelNav.className = 'panel-nav'; panelNav.dataset.panelNav = ''; panelNav.setAttribute('aria-label', '助手功能分区'); panelNav.hidden = true;
+  const panelTabsWrap = element('div', '', panelNav); panelTabsWrap.className = 'panel-tabs'; panelTabsWrap.setAttribute('role', 'tablist');
+  const panelTabButtons = {};
+  const setPanelTab = tab => {
+    panelTab = ['queue', 'guides', 'ai', 'settings'].includes(tab) ? tab : 'queue';
+    for (const [id, btn] of Object.entries(panelTabButtons)) btn.setAttribute('aria-selected', String(id === panelTab));
+    queuePane.hidden = panelTab !== 'queue';
+    guidesPane.hidden = panelTab !== 'guides';
+    aiPane.hidden = panelTab !== 'ai';
+    settingsPane.hidden = panelTab !== 'settings';
+    body.scrollTop = 0;
+    if (panelTab === 'guides') renderGuidesPane();
+    if (panelTab === 'ai') syncAiForm();
+  };
+  for (const [id, label] of [['queue', '队列'], ['guides', '讲义'], ['ai', 'AI 配置'], ['settings', '设置']]) {
+    const tb = button(`panel-tab-${id}`, label, panelTabsWrap, () => setPanelTab(id), false);
+    tb.setAttribute('role', 'tab');
+    tb.dataset.panelTab = id;
+    tb.setAttribute('aria-selected', String(id === 'queue'));
+    panelTabButtons[id] = tb;
+  }
+
+  const body = element('div', '', shell); body.className = 'body'; body.hidden = true;
+  const uiErrorBox = element('div', '', body); uiErrorBox.className = 'ui-error'; uiErrorBox.setAttribute('role', 'alert'); uiErrorBox.hidden = true;
+  const uiErrorText = element('span', '', uiErrorBox);
+  const closeUiError = element('button', '×', uiErrorBox); closeUiError.type = 'button'; closeUiError.className = 'ghost'; closeUiError.setAttribute('aria-label', '关闭提示');
+  closeUiError.addEventListener('click', () => { uiErrorBox.hidden = true; uiErrorText.textContent = ''; });
+  const showUiError = text => { uiErrorText.textContent = text; uiErrorBox.hidden = false; body.scrollTop = 0; };
   const isRunning = state => ['running', 'preparing', 'waiting'].includes(state.status) || state.phase === 'resuming';
   const runButton = button('run-toggle', '开始', headerButtons, () => isRunning(controller.getState()) ? controller.pause() : startQueue(), false);
   const toggle = button('toggle', '展开', headerButtons, () => setOpen(body.hidden), false); toggle.setAttribute('aria-expanded', 'false');
@@ -361,31 +463,32 @@ export function createPanel(win, controller, version, knowledge = null) {
   const compact = element('div', '', header); compact.className = 'muted compact-course';
   const compactTime = element('div', '', header); compactTime.className = 'muted playback-time'; compactTime.dataset.playbackTime = '';
   const compactNotice = element('div', '', header); compactNotice.className = 'muted compact-notice';
-  const execution = element('div', '', body); execution.className = 'status';
+
+  // Tab 1 Pane: 队列 (任务队列 + 添加专区子页)
+  const queuePane = element('div', '', body); queuePane.className = 'panel-pane'; queuePane.dataset.panelPane = 'queue';
+  const execution = element('div', '', queuePane); execution.className = 'status';
   const message = element('div', '', execution);
-  const problemBox = element('div', '', body); problemBox.className = 'problem'; problemBox.dataset.problem = '';
+  const problemBox = element('div', '', queuePane); problemBox.className = 'problem'; problemBox.dataset.problem = '';
   const problemText = element('div', '', problemBox); const problemActions = element('div', '', problemBox); problemActions.className = 'buttons';
-  button('retry', '重试本课程', problemActions, () => controller.retry(latest.problem?.taskId, latest.problem?.courseId, 'panel-retry'));
+  const problemRetryBtn = button('retry', '重试本课程', problemActions, () => controller.retry(latest.problem?.taskId, latest.problem?.courseId, 'panel-retry'));
+  problemRetryBtn.className = 'warn-solid';
   button('skip', '跳过并继续', problemActions, () => controller.skipCurrent());
-  const leaveBar = element('div', '', body); leaveBar.className = 'buttons leave-bar'; leaveBar.hidden = true;
+  const leaveBar = element('div', '', queuePane); leaveBar.className = 'buttons leave-bar'; leaveBar.hidden = true;
   const leaveLearningButton = button('stop-learning', '退出学习页', leaveBar, () => controller.pause(), false);
-  const quickBar = element('div', '', body); quickBar.className = 'quick-bar'; quickBar.dataset.quickBar = '';
-  const guideTrigger = button('knowledge-open', '💡 AI 导览', quickBar, () => openKnowledgeModal(), false);
-  guideTrigger.className = 'soft';
-  const queueView = element('div', '', body); queueView.dataset.view = 'queue';
+  const queueView = element('div', '', queuePane); queueView.dataset.view = 'queue';
   const queueHeading = element('div', '', queueView); queueHeading.className = 'headline'; element('h2', '任务队列', queueHeading);
   const queueHeaderActions = element('div', '', queueHeading); queueHeaderActions.className = 'row';
   const clearCompleted = button('clear-completed', '清除已完成', queueHeaderActions, () => controller.clearCompletedTasks(), false);
   clearCompleted.className = 'ghost';
   clearCompleted.title = '清理已完成专区，保留执行中、未完成和待处理任务。';
-  const addButton = button('add', '添加专区', queueHeaderActions, () => { adding = true; clearRemoveConfirm(); render(controller.getState()); target.focus(); });
+  const addButton = button('add', '+ 添加专区', queueHeaderActions, () => { adding = true; clearRemoveConfirm(); render(controller.getState()); target.focus(); });
   const empty = element('p', '暂无学习任务', queueView); empty.className = 'muted';
   const taskList = element('div', '', queueView);
-  const addView = element('div', '', body); addView.dataset.view = 'add';
+  const addView = element('div', '', queuePane); addView.dataset.view = 'add';
   const exitAddView = async () => { if (await controller.discardDraft() !== false) { adding = false; target.value = ''; } };
   const addHeading = element('div', '', addView); addHeading.className = 'headline';
   element('h2', '添加专区', addHeading);
-  const backButton = button('back', '← 返回', addHeading, exitAddView); backButton.className = 'ghost';
+  const backButton = button('back', '← 返回队列', addHeading, exitAddView); backButton.className = 'ghost';
   const searchBox = element('div', '', addView);
   const labelInput = (caption, name, parent) => { const label = element('label', caption, parent); const input = element('input', '', label); input.type = 'text'; input.name = name; input.id = `wd-${name}`; label.htmlFor = input.id; editors.add(input); return input; };
   const target = labelInput('专区名称', 'target', searchBox);
@@ -401,14 +504,36 @@ export function createPanel(win, controller, version, knowledge = null) {
   const addActions = element('div', '', draftBox); addActions.className = 'buttons';
   const addDraftButton = button('add-draft', '加入队列', addActions, async () => { if (await controller.addDraft()) { adding = false; target.value = ''; } }); addDraftButton.className = 'primary';
   const cancelDraftButton = button('cancel-draft', '取消', addActions, exitAddView); cancelDraftButton.className = 'ghost';
-  const settingsBox = element('details', '', body); settingsBox.dataset.settings = '';
-  const settingsSummary = element('summary', '⚙ 设置', settingsBox);
-  const settingsSheet = element('div', '', settingsBox); settingsSheet.className = 'settings-sheet';
-  const runningEditHint = element('p', '运行中仅可查看，暂停后可修改。', settingsSheet); runningEditHint.className = 'muted'; runningEditHint.hidden = true;
+
+  // Tab 2 Pane: 讲义 (当前课程直达 + 最近已学课程归档回溯)
+  const guidesPane = element('div', '', body); guidesPane.className = 'panel-pane'; guidesPane.dataset.panelPane = 'guides'; guidesPane.hidden = true;
+  const guidesLiveCard = element('div', '', guidesPane); guidesLiveCard.className = 'guides-live-card'; guidesLiveCard.dataset.guidesLiveCard = '';
+  const guidesLiveInfo = element('div', '', guidesLiveCard); guidesLiveInfo.className = 'guides-live-info';
+  const guidesLiveLabel = element('span', '当前页面课程', guidesLiveInfo); guidesLiveLabel.className = 'guides-live-label';
+  const guidesLiveTitle = element('span', '打开当前课程导览', guidesLiveInfo); guidesLiveTitle.className = 'guides-live-title';
+  const guideTrigger = button('knowledge-open', '打开导览', guidesLiveCard, () => openKnowledgeModal(), false);
+  guideTrigger.className = 'soft';
+  const guidesHeadRow = element('div', '', guidesPane); guidesHeadRow.className = 'headline';
+  element('h2', '课程讲义库', guidesHeadRow);
+  const guidesCountTag = element('small', '', guidesHeadRow); guidesCountTag.className = 'muted'; guidesCountTag.dataset.guidesCount = '';
+  const guidesFilter = element('input', '', guidesPane); guidesFilter.type = 'search'; guidesFilter.className = 'guides-filter'; guidesFilter.name = 'guide-filter';
+  guidesFilter.placeholder = '搜索已学课程或专题名…'; guidesFilter.setAttribute('aria-label', '搜索已学课程讲义');
+  guidesFilter.addEventListener('input', () => renderGuidesPane());
+  const guidesList = element('div', '', guidesPane); guidesList.className = 'guides-list'; guidesList.dataset.guidesList = '';
+
+  // Tab 3 Pane: AI 配置 (独立一屏，默认只显 4 项，Base URL 与请求通道收进高级选项)
+  const aiPane = element('div', '', body); aiPane.className = 'panel-pane'; aiPane.dataset.panelPane = 'ai'; aiPane.hidden = true;
+
+  // Tab 3 Pane: 设置 (挂课规则 + 外观主题 + 诊断与版本)
+  const settingsPane = element('div', '', body); settingsPane.className = 'panel-pane'; settingsPane.dataset.panelPane = 'settings'; settingsPane.dataset.settings = ''; settingsPane.hidden = true;
+  const settingsSheet = element('div', '', settingsPane); settingsSheet.className = 'settings-sheet';
+  const runningEditHint = element('p', '运行中仅可查看，暂停后可修改。', settingsSheet); runningEditHint.className = 'settings-lock-note'; runningEditHint.hidden = true;
 
   // Group 1: 挂课与学习
   const windowGroup = element('div', '', settingsSheet); windowGroup.className = 'settings-group'; windowGroup.dataset.settingsGroup = 'study';
-  element('p', '挂课与时段（北京时间）', windowGroup).className = 'settings-title';
+  const windowHeadRow = element('div', '', windowGroup); windowHeadRow.className = 'settings-head-row';
+  element('p', '挂课与时段（北京时间）', windowHeadRow).className = 'settings-title';
+  const settingsSummary = element('span', '09:00–24:00', windowHeadRow); settingsSummary.className = 'settings-sub-summary'; settingsSummary.dataset.settingsSummary = '';
   const windowRow = element('div', '', windowGroup); windowRow.className = 'row';
   const fields = { start: labelInput('开始时间', 'start', windowRow), end: labelInput('结束时间', 'end', windowRow) };
   fields.start.placeholder = '09:00'; fields.end.placeholder = '24:00';
@@ -451,19 +576,26 @@ export function createPanel(win, controller, version, knowledge = null) {
   const resumeOnReload = automaticInput('resumeOnReload', '刷新页面后自动恢复队列', windowGroup);
   const autoHint = element('small', '需保持页面打开；手动暂停将停止续学。', windowGroup); autoHint.className = 'muted'; autoHint.hidden = true;
 
-  // Group 2: 外观
+  // Group 2: 外观（分段单选条，一键切换）
   const themeGroup = element('div', '', settingsSheet); themeGroup.className = 'settings-group'; themeGroup.dataset.settingsGroup = 'appearance';
-  element('p', '外观', themeGroup).className = 'settings-title';
-  const uiThemeLabel = element('label', '主题', themeGroup);
-  const uiThemeSelect = element('select', '', uiThemeLabel); uiThemeSelect.name = 'ui-theme'; uiThemeSelect.id = 'wd-ui-theme'; uiThemeLabel.htmlFor = uiThemeSelect.id;
+  element('p', '外观主题', themeGroup).className = 'settings-title';
+  const themeSeg = element('div', '', themeGroup); themeSeg.className = 'theme-seg'; themeSeg.dataset.themeSeg = ''; themeSeg.setAttribute('role', 'group'); themeSeg.setAttribute('aria-label', '界面主题');
+  const themeButtons = {};
+  const syncThemeButtons = mode => {
+    for (const [val, btn] of Object.entries(themeButtons)) btn.setAttribute('aria-pressed', String(val === mode));
+  };
   for (const [val, txt] of [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']]) {
-    const opt = element('option', txt, uiThemeSelect); opt.value = val;
+    const tb = button(`theme-${val}`, txt, themeSeg, () => {
+      const applied = applyUiTheme(val);
+      syncThemeButtons(applied);
+    }, false);
+    tb.dataset.themeOpt = val;
+    themeButtons[val] = tb;
   }
-  uiThemeSelect.value = host.dataset.theme || 'auto';
-  uiThemeSelect.addEventListener('change', () => { applyUiTheme(uiThemeSelect.value); });
+  syncThemeButtons(host.dataset.theme || 'auto');
 
-  // Group 3: AI 导览模型（现代嵌入配置卡片：Provider → API Key → 获取并选择模型 → 测试连接）
-  const aiGroup = element('div', '', settingsSheet); aiGroup.className = 'settings-group'; aiGroup.dataset.aiSettings = ''; aiGroup.dataset.settingsGroup = 'ai';
+  // Group 3 (Mounted inside Tab 2: AI 配置)
+  const aiGroup = element('div', '', aiPane); aiGroup.className = 'settings-group'; aiGroup.dataset.aiSettings = ''; aiGroup.dataset.settingsGroup = 'ai';
   const aiCardHead = element('div', '', aiGroup); aiCardHead.className = 'ai-card-head';
   element('p', 'AI 模型配置（选填）', aiCardHead).className = 'settings-title';
   const aiTopStatusPill = element('span', '', aiCardHead);
@@ -473,14 +605,18 @@ export function createPanel(win, controller, version, knowledge = null) {
   element('span', '', aiTopStatusPill).className = 'ai-status-dot';
   const aiTopStatusText = element('span', '未配置', aiTopStatusPill);
 
-  const aiPrivacy = element('p', kg.privacyNotice || WD_AI_PRIVACY_NOTICE, aiGroup); aiPrivacy.className = 'ai-privacy'; aiPrivacy.dataset.aiPrivacy = '';
+  const aiPrivacyFold = element('details', '', aiGroup); aiPrivacyFold.className = 'ai-privacy-fold';
+  const aiPrivacySummary = element('summary', '', aiPrivacyFold);
+  element('span', 'API Key 仅本地隔离保存，直连您配置的接口', aiPrivacySummary);
+  element('span', '详情', aiPrivacySummary);
+  const aiPrivacy = element('p', kg.privacyNotice || WD_AI_PRIVACY_NOTICE, aiPrivacyFold); aiPrivacy.className = 'ai-privacy'; aiPrivacy.dataset.aiPrivacy = '';
   const aiStorageWarn = element('p', '', aiGroup); aiStorageWarn.className = 'ai-storage-warn'; aiStorageWarn.dataset.aiStorageWarn = ''; aiStorageWarn.hidden = true;
   const syncStorageWarning = () => {
     const st = kg.getStorageStatus ? kg.getStorageStatus() : getStorageStatus(win);
     const msgs = [];
-    if (st?.degraded) msgs.push('⚠ 当前非油猴环境（GM_setValue 不可用），API Key 与学习资产已降级存至 localStorage。');
+    if (st?.degraded) msgs.push('当前非油猴环境（GM_setValue 不可用），API Key 与学习资产已降级存至 localStorage。');
     if (st?.migration?.status === 'failed' || st?.migration?.status === 'partial') {
-      msgs.push(`⚠ 旧数据迁移存在未完成项（已保留原始 localStorage 数据未丢弃）：${(st.migration.warnings || []).join('；')}`);
+      msgs.push(`旧数据迁移存在未完成项（已保留原始 localStorage 数据未丢弃）：${(st.migration.warnings || []).join('；')}`);
     }
     aiStorageWarn.textContent = msgs.join('\n');
     aiStorageWarn.hidden = msgs.length === 0;
@@ -508,7 +644,6 @@ export function createPanel(win, controller, version, knowledge = null) {
   const aiKeyField = element('div', '', aiFormStack); aiKeyField.className = 'ai-field';
   const aiKeyHead = element('div', '', aiKeyField); aiKeyHead.className = 'ai-field-head';
   const aiKeyLabel = element('label', 'API Key', aiKeyHead); aiKeyLabel.className = 'ai-field-label';
-  element('span', '本地隔离保存', aiKeyHead).className = 'muted';
   const aiKeyBox = element('div', '', aiKeyField); aiKeyBox.className = 'ai-key-box';
   const aiApiKey = element('input', '', aiKeyBox); aiApiKey.type = 'password'; aiApiKey.name = 'ai-api-key'; aiApiKey.id = 'wd-ai-api-key'; aiKeyLabel.htmlFor = aiApiKey.id;
   aiApiKey.autocomplete = 'off'; aiApiKey.spellcheck = false; aiApiKey.placeholder = '输入对应服务商的 API Key（留空为零 AI 档）';
@@ -530,22 +665,12 @@ export function createPanel(win, controller, version, knowledge = null) {
   };
   aiToggleKey.addEventListener('click', () => setKeyVisible(aiApiKey.type === 'password'));
 
-  // 3. Base URL (auto-filled by provider, editable, required on custom)
-  const aiBaseUrlField = element('div', '', aiFormStack); aiBaseUrlField.className = 'ai-field';
-  const aiBaseUrlHead = element('div', '', aiBaseUrlField); aiBaseUrlHead.className = 'ai-field-head';
-  const aiBaseUrlLabel = element('label', 'Base URL', aiBaseUrlHead); aiBaseUrlLabel.className = 'ai-field-label';
-  const aiBaseUrlTag = element('span', '可改填中转地址', aiBaseUrlHead); aiBaseUrlTag.className = 'muted'; aiBaseUrlTag.dataset.aiBaseUrlTag = '';
-  const aiBaseUrl = element('input', '', aiBaseUrlField); aiBaseUrl.type = 'text'; aiBaseUrl.className = 'ai-url-input'; aiBaseUrl.name = 'ai-base-url'; aiBaseUrl.id = 'wd-ai-base-url'; aiBaseUrlLabel.htmlFor = aiBaseUrl.id;
-  aiBaseUrl.spellcheck = false;
-  aiBaseUrl.placeholder = 'https://api.deepseek.com/v1';
-  const aiBaseUrlError = element('p', '', aiBaseUrlField); aiBaseUrlError.className = 'ai-field-error'; aiBaseUrlError.dataset.aiBaseUrlError = ''; aiBaseUrlError.hidden = true;
-
-  // 4. Model Picker (Fetch Models + Searchable Dropdown + Manual Input Fallback)
+  // 3. Model Picker (Fetch Models + Searchable Dropdown + Manual Input Fallback)
   const aiModelField = element('div', '', aiFormStack); aiModelField.className = 'ai-field';
   const aiModelHead = element('div', '', aiModelField); aiModelHead.className = 'ai-field-head';
   const aiModelLabelWrap = element('div', '', aiModelHead); aiModelLabelWrap.className = 'ai-inline-actions';
   const aiModelLabel = element('label', '模型', aiModelLabelWrap); aiModelLabel.className = 'ai-field-label';
-  const aiModelCurrentPill = element('span', '', aiModelLabelWrap); aiModelCurrentPill.className = 'ai-model-current-pill'; aiModelCurrentPill.dataset.aiModelCurrent = '';
+  const aiModelCurrentPill = element('span', '', aiModelLabelWrap); aiModelCurrentPill.className = 'ai-model-current-pill'; aiModelCurrentPill.dataset.aiModelCurrent = ''; aiModelCurrentPill.hidden = true;
   const aiModelActions = element('div', '', aiModelHead); aiModelActions.className = 'ai-inline-actions';
   const aiFetchModelsBtn = element('button', '获取模型', aiModelActions);
   aiFetchModelsBtn.type = 'button'; aiFetchModelsBtn.className = 'soft ai-compact-btn'; aiFetchModelsBtn.dataset.action = 'ai-fetch-models';
@@ -573,7 +698,7 @@ export function createPanel(win, controller, version, knowledge = null) {
 
   const aiModelsFeedback = element('div', '', aiModelField); aiModelsFeedback.className = 'ai-inline-feedback'; aiModelsFeedback.dataset.aiModelsFeedback = ''; aiModelsFeedback.hidden = true;
 
-  // 5. Test Connection Card (inline badge + latency + model + categorized feedback)
+  // 4. Test Connection Card (inline badge + latency + model + categorized feedback)
   const aiTestCard = element('div', '', aiFormStack); aiTestCard.className = 'ai-test-card'; aiTestCard.dataset.aiTestCard = '';
   const aiTestHead = element('div', '', aiTestCard); aiTestHead.className = 'ai-test-head';
   const aiTestActions = element('div', '', aiTestHead); aiTestActions.className = 'ai-inline-actions';
@@ -581,15 +706,30 @@ export function createPanel(win, controller, version, knowledge = null) {
   aiTestBtn.type = 'button'; aiTestBtn.className = 'ai-compact-btn'; aiTestBtn.dataset.action = 'ai-test-connection';
   const aiTestCancelBtn = element('button', '取消', aiTestActions);
   aiTestCancelBtn.type = 'button'; aiTestCancelBtn.className = 'ghost ai-compact-btn'; aiTestCancelBtn.dataset.action = 'ai-test-cancel'; aiTestCancelBtn.hidden = true;
-  const aiTestBadge = element('span', '', aiTestHead); aiTestBadge.className = 'ai-status-pill'; aiTestBadge.dataset.aiTestBadge = ''; aiTestBadge.dataset.status = 'unconfigured';
+  const aiTestBadge = element('span', '', aiTestHead); aiTestBadge.className = 'ai-status-pill'; aiTestBadge.dataset.aiTestBadge = ''; aiTestBadge.dataset.status = 'unconfigured'; aiTestBadge.hidden = true;
   element('span', '', aiTestBadge).className = 'ai-status-dot';
   const aiTestBadgeText = element('span', '未配置', aiTestBadge);
   const aiTestResult = element('div', '', aiTestCard); aiTestResult.className = 'ai-test-result'; aiTestResult.dataset.aiTestResult = '';
 
-  // 6. Advanced Transport Fold
+  // 4b. Optional Auto-AI on course completion (default OFF -> zero-token silent capture)
+  const aiAutoGenBox = element('div', '', aiFormStack); aiAutoGenBox.className = 'ai-autogen-box';
+  const aiAutoGenLabel = element('label', '', aiAutoGenBox); aiAutoGenLabel.className = 'check-row';
+  const aiAutoGen = element('input', '', aiAutoGenLabel); aiAutoGen.type = 'checkbox'; aiAutoGen.name = 'ai-auto-generate'; aiAutoGen.dataset.aiAutoGenerate = '';
+  element('span', '学完课程后自动生成 AI 精读', aiAutoGenLabel);
+  element('small', '默认关闭（学习时仅静默保存原字幕与本地讲义，0 token）；开启后消耗上方模型额度。', aiAutoGenBox).className = 'muted';
+
+  // 5. Advanced Fold (Base URL + Transport — auto-opens on custom provider or URL error)
   const aiAdvanced = element('details', '', aiFormStack); aiAdvanced.className = 'ai-advanced'; aiAdvanced.dataset.aiAdvanced = '';
-  element('summary', '高级选项 · 请求通道', aiAdvanced);
+  element('summary', '高级选项 · Base URL 与请求通道', aiAdvanced);
   const aiAdvancedBody = element('div', '', aiAdvanced); aiAdvancedBody.className = 'ai-advanced-body';
+  const aiBaseUrlField = element('div', '', aiAdvancedBody); aiBaseUrlField.className = 'ai-field';
+  const aiBaseUrlHead = element('div', '', aiBaseUrlField); aiBaseUrlHead.className = 'ai-field-head';
+  const aiBaseUrlLabel = element('label', 'Base URL', aiBaseUrlHead); aiBaseUrlLabel.className = 'ai-field-label';
+  const aiBaseUrlTag = element('span', '可改填中转地址', aiBaseUrlHead); aiBaseUrlTag.className = 'muted'; aiBaseUrlTag.dataset.aiBaseUrlTag = '';
+  const aiBaseUrl = element('input', '', aiBaseUrlField); aiBaseUrl.type = 'text'; aiBaseUrl.className = 'ai-url-input'; aiBaseUrl.name = 'ai-base-url'; aiBaseUrl.id = 'wd-ai-base-url'; aiBaseUrlLabel.htmlFor = aiBaseUrl.id;
+  aiBaseUrl.spellcheck = false;
+  aiBaseUrl.placeholder = 'https://api.deepseek.com/v1';
+  const aiBaseUrlError = element('p', '', aiBaseUrlField); aiBaseUrlError.className = 'ai-field-error'; aiBaseUrlError.dataset.aiBaseUrlError = ''; aiBaseUrlError.hidden = true;
   const aiTransportLabel = element('label', '请求通道', aiAdvancedBody); aiTransportLabel.className = 'ai-field-label';
   const aiTransport = element('select', '', aiAdvancedBody); aiTransport.name = 'ai-transport'; aiTransport.id = 'wd-ai-transport'; aiTransportLabel.htmlFor = aiTransport.id;
   for (const [val, txt] of [['auto', '自动 (优先 GM_xmlhttpRequest → 回退 fetch)'], ['gm', '仅 GM_xmlhttpRequest（绕过浏览器 CORS）'], ['fetch', '仅页面 fetch（需端点放行 CORS）']]) {
@@ -616,6 +756,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     model: aiModel.value.trim(),
     apiKey: aiApiKey.value.trim(),
     transport: aiTransport.value,
+    autoGenerateOnLearn: aiAutoGen.checked,
   });
 
   const protoLabelOf = proto => (proto === 'gemini' ? 'Gemini 原生' : proto === 'anthropic' ? 'Anthropic 原生' : 'OpenAI 兼容');
@@ -688,12 +829,13 @@ export function createPanel(win, controller, version, knowledge = null) {
     const proto = resolveAiProtocol(vals);
     aiProtoChip.textContent = protoLabelOf(proto);
     aiCorsCard.dataset.cors = preset?.corsMode || 'custom';
-    const prefix = preset?.corsMode === 'direct' ? '✓ ' : (preset?.corsMode === 'relay-needed' || preset?.corsMode === 'proxy-or-relay') ? '⚠ ' : '';
+    const prefix = preset?.corsMode === 'direct' ? '✓ ' : '';
     aiCorsBadge.textContent = `${prefix}${preset?.corsBadge || '自定义端点'}`;
     aiCorsEndpoint.textContent = preset?.modelsEndpointHint || '';
     aiProviderNote.textContent = preset?.note || '';
     aiBaseUrl.placeholder = preset?.baseUrl || 'https://your-openai-compatible-relay.example/v1';
-    validateAiBaseUrlField();
+    const urlValid = validateAiBaseUrlField();
+    if (vals.provider === 'custom' || !urlValid) aiAdvanced.open = true;
   };
 
   const showAiModelsFeedback = ({ tone = 'info', title = '', hint = '', allowManualFocus = false } = {}) => {
@@ -900,7 +1042,6 @@ export function createPanel(win, controller, version, knowledge = null) {
       showAiModelsFeedback({
         tone: 'ok',
         title: `已获取 ${aiFetchedModels.length} 个模型（${res.latencyMs}ms）`,
-        hint: '请在上方下拉框中搜索并点选模型；选定后自动写入并同步生效。',
       });
       try { aiModelSearch.focus(); } catch { /* ignore */ }
     } catch (err) {
@@ -928,18 +1069,16 @@ export function createPanel(win, controller, version, knowledge = null) {
       element('div', '已取消本次连接测试。', aiTestResult).className = 'ai-test-detail';
       return;
     }
-    const chLabel = channelLabelOf(res.channel);
     const metaParts = [];
     if (res.model) metaParts.push(res.model);
     if (Number.isFinite(res.latencyMs) && res.latencyMs > 0) metaParts.push(`${res.latencyMs}ms`);
-    if (chLabel) metaParts.push(chLabel);
 
     if (res.ok) {
       const isDegraded = Boolean(res.degradedScope);
       aiTestResult.dataset.tone = isDegraded ? 'partial' : 'ok';
       setAiConnBadge('ok', isDegraded ? '端点可用' : '可用');
       const sum = element('div', '', aiTestResult); sum.className = 'ai-test-summary';
-      element('span', isDegraded ? '✓ 端点可用（未测模型）' : '✓ 可用', sum);
+      element('span', isDegraded ? '✓ 端点可用（未测模型）' : '✓ 连接可用', sum);
       if (metaParts.length) element('span', metaParts.join(' · '), sum).className = 'ai-test-meta';
       if (res.testedWhat) element('div', res.testedWhat, aiTestResult).className = 'ai-test-detail';
       if (res.notTestedWhat) element('div', res.notTestedWhat, aiTestResult).className = 'ai-test-detail';
@@ -976,7 +1115,7 @@ export function createPanel(win, controller, version, knowledge = null) {
           aiFetchedModels = res.models;
           aiFetchedMeta = `${channelLabelOf(res.channel) ? `${channelLabelOf(res.channel)} · ` : ''}${res.latencyMs}ms · 共 ${res.models.length} 个`;
         }
-        persistAiSettings(res.degradedScope ? '端点连通并已保存配置（建议再选定模型复测）' : `连接可用（${res.latencyMs}ms），配置已自动保存`);
+        persistAiSettings(res.degradedScope ? '端点连通并已保存配置（建议再选定模型复测）' : '已自动保存当前配置');
       }
     } catch (err) {
       renderAiTestResult({ ok: false, category: 'network_error', statusLabel: '网络不通', message: err?.message || String(err) });
@@ -993,6 +1132,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     aiModel.value = cfg.model;
     aiApiKey.value = cfg.apiKey;
     aiTransport.value = cfg.transport;
+    aiAutoGen.checked = cfg.autoGenerateOnLearn === true;
     syncProviderMetaUi();
     syncAiCurrentModelPill();
     renderAiTestPlaceholder();
@@ -1111,6 +1251,9 @@ export function createPanel(win, controller, version, knowledge = null) {
     invalidateModels();
     persistAiSettings('已更新请求通道并保存');
   });
+  aiAutoGen.addEventListener('change', () => {
+    persistAiSettings(aiAutoGen.checked ? '已开启学完自动 AI 精读' : '已切换为静默本地留底（0 token）');
+  });
 
   aiFetchModelsBtn.addEventListener('click', () => { void handleFetchModels(); });
   aiFetchModelsCancelBtn.addEventListener('click', () => { kg.abortFetchModels?.(); });
@@ -1120,7 +1263,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   const aiSaveBtn = button('ai-save', '保存配置', aiActions, () => {
     persistAiSettings();
   }, false);
-  aiSaveBtn.className = 'primary';
+  aiSaveBtn.className = 'soft';
   const aiResetBtn = button('ai-reset', '恢复默认', aiActions, () => {
     const def = getAiProviderPreset('deepseek');
     aiProvider.value = def.id;
@@ -1164,13 +1307,15 @@ export function createPanel(win, controller, version, knowledge = null) {
     }
   }) : () => {};
 
-  // Group 4: 诊断与版本（收进设置，默认不露在首屏）
+  // Group 4: 诊断与版本（收在设置页最底，工具项默认折叠）
   const diagGroup = element('div', '', settingsSheet); diagGroup.className = 'settings-group'; diagGroup.dataset.settingsGroup = 'diagnostics';
-  element('p', '诊断与版本', diagGroup).className = 'settings-title';
   const versionRow = element('div', '', diagGroup); versionRow.className = 'version-meta'; versionRow.dataset.versionInfo = '';
   element('span', `网大助手 ${version}`, versionRow);
-  element('span', 'beta-channel · 本地存储', versionRow);
-  const diagBar = element('div', '', diagGroup); diagBar.className = 'diag-bar';
+  element('span', '本地隔离存储', versionRow);
+  const diagFold = element('details', '', diagGroup); diagFold.className = 'diag-fold'; diagFold.dataset.diagFold = '';
+  element('summary', '诊断工具（页面快照 · 播放日志）', diagFold);
+  const diagFoldBody = element('div', '', diagFold); diagFoldBody.className = 'diag-fold-body';
+  const diagBar = element('div', '', diagFoldBody); diagBar.className = 'diag-bar';
   const diagTrigger = button('diagnose', '页面诊断', diagBar, () => {
     const baseDiag = controller.diagnose();
     const subDiag = kg.getLastDiagnostics?.() || null;
@@ -1178,8 +1323,8 @@ export function createPanel(win, controller, version, knowledge = null) {
     diagnostic.textContent = JSON.stringify(payload, null, 2);
     diagnosticBox.hidden = false;
   }, false);
-  diagTrigger.className = 'ghost';
-  const diagnosticBox = element('div', '', diagGroup); diagnosticBox.dataset.diagnosticBox = ''; diagnosticBox.hidden = true;
+  diagTrigger.className = 'soft';
+  const diagnosticBox = element('div', '', diagFoldBody); diagnosticBox.dataset.diagnosticBox = ''; diagnosticBox.hidden = true;
   const diagControls = element('div', '', diagnosticBox); diagControls.className = 'diag-bar';
   element('small', '诊断快照', diagControls);
   const diagActions = element('div', '', diagControls); diagActions.className = 'diag-actions';
@@ -1196,7 +1341,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   const closeDiagButton = button('close-diagnose', '收起', diagActions, () => { diagnosticBox.hidden = true; }, false);
   closeDiagButton.className = 'ghost';
   const diagnostic = element('pre', '', diagnosticBox);
-  const playbackDiagnostics = element('details', '', diagGroup); playbackDiagnostics.className = 'separator';
+  const playbackDiagnostics = element('details', '', diagFoldBody); playbackDiagnostics.className = 'separator';
   element('summary', '播放诊断日志', playbackDiagnostics);
   const recordingLabel = element('label', '', playbackDiagnostics); recordingLabel.className = 'check-row';
   const recording = element('input', '', recordingLabel); recording.type = 'checkbox'; recording.name = 'playback-log';
@@ -1232,11 +1377,142 @@ export function createPanel(win, controller, version, knowledge = null) {
   let kgModal = null;
   let kgMapHandle = null;
   let kgLastResult = null;
+  let kgViewingCourseId = null;
   let kgActiveTab = 'quick';
   let kgRunning = false;
   let kgLastScope = 'course';
   let kgLastUsedAi = false;
   let kgMapRenderedFor = null;
+  let silentCaptureTimer = null;
+  let lastSeenDoneKey = '';
+
+  const getLiveCourseId = () => kg.getCurrentRouteCourseId?.() || null;
+
+  const resolveCourseGuideBadgeState = (courseId, { isLive = false } = {}) => {
+    const cid = courseId ? String(courseId) : '';
+    const summary = cid ? (kg.getCourseArchiveSummary?.(cid) || null) : null;
+    if (summary?.status === 'no-subtitle') {
+      return { state: 'no-subtitle', enabled: false, label: 'AI 导览', tooltip: WD_NO_SUBTITLE_TOOLTIP, summary };
+    }
+    if (summary?.status === 'ai') {
+      return { state: 'ai', enabled: true, label: 'AI 导览', tooltip: '', title: '已有 AI 精读导览，点击直接回溯', summary };
+    }
+    if (summary?.status === 'local') {
+      return { state: 'local', enabled: true, label: 'AI 导览', tooltip: '', title: '已有本地讲义留底，点击直接回溯', summary };
+    }
+    if (isLive) {
+      return { state: 'live', enabled: true, label: 'AI 导览', tooltip: '', title: '打开当前课程 AI 导览', summary: null };
+    }
+    return { state: 'pending', enabled: false, label: 'AI 导览', tooltip: WD_PENDING_GUIDE_TOOLTIP, summary: null };
+  };
+
+  const createCourseGuideBadge = parent => {
+    const wrap = element('span', '', parent);
+    wrap.className = 'course-guide-wrap';
+    wrap.dataset.courseGuideWrap = '';
+    const stopEv = ev => { ev.preventDefault(); ev.stopPropagation(); };
+    wrap.addEventListener('click', stopEv);
+    const btn = element('button', 'AI 导览', wrap);
+    btn.type = 'button';
+    btn.className = 'course-guide-btn';
+    btn.dataset.courseGuideBtn = '';
+    btn.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (btn.disabled) return;
+      const cid = btn.dataset.guideCourseId || null;
+      if (cid) void openKnowledgeModal({ courseId: cid, scope: 'course', initialTab: 'quick' });
+    });
+    const tip = element('span', '', wrap);
+    tip.className = 'course-guide-tip';
+    tip.setAttribute('role', 'tooltip');
+    tip.dataset.guideTooltip = '';
+    tip.hidden = true;
+    return { wrap, btn, tip };
+  };
+
+  const updateCourseGuideBadge = (badge, courseId, { isLive = false } = {}) => {
+    if (!badge) return;
+    const info = resolveCourseGuideBadgeState(courseId, { isLive });
+    const cidStr = courseId ? String(courseId) : '';
+    badge.btn.dataset.courseGuideBtn = cidStr;
+    badge.btn.dataset.guideCourseId = cidStr;
+    badge.btn.dataset.guideState = info.state;
+    badge.btn.textContent = info.label;
+    badge.btn.disabled = !info.enabled;
+    badge.btn.setAttribute('aria-disabled', String(!info.enabled));
+    badge.btn.setAttribute('aria-label', info.enabled ? (info.title || '打开课程 AI 导览') : info.tooltip);
+    badge.btn.title = info.enabled ? (info.title || '') : '';
+    badge.tip.textContent = info.tooltip || '';
+    badge.tip.hidden = info.enabled || !info.tooltip;
+  };
+
+  const formatArchiveTime = ts => {
+    if (!ts) return '';
+    try {
+      const d = new Date(ts);
+      const now = new Date();
+      const clockText = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+        return `今天 ${clockText}`;
+      }
+      return `${d.getMonth() + 1}/${d.getDate()} ${clockText}`;
+    } catch { return ''; }
+  };
+
+  const renderGuidesPane = () => {
+    const liveCid = getLiveCourseId();
+    const activeTask = latest.tasks.find(t => t.id === latest.activeTaskId);
+    const liveCourseObj = liveCid
+      ? latest.tasks.flatMap(t => t.courses || []).find(c => String(c.id) === String(liveCid))
+      : (activeTask?.courses.find(c => c.id === latest.currentCourseId) || null);
+    const liveTitle = liveCourseObj?.title || (liveCid ? '当前打开的课程' : '打开当前页面课程导览');
+    guidesLiveLabel.textContent = liveCid ? '当前页面课程' : '当前课程';
+    guidesLiveTitle.textContent = liveTitle;
+    guidesLiveTitle.title = liveTitle;
+    guidesLiveCard.hidden = false;
+
+    const allArchives = typeof kg.listArchives === 'function' ? (kg.listArchives() || []) : [];
+    const q = guidesFilter.value.trim().toLocaleLowerCase();
+    const filtered = q
+      ? allArchives.filter(a => `${a.title || ''} ${a.subjectTitle || ''}`.toLocaleLowerCase().includes(q))
+      : allArchives;
+    guidesCountTag.textContent = allArchives.length ? `共 ${allArchives.length} 门` : '';
+    guidesFilter.hidden = allArchives.length < 2;
+    guidesList.replaceChildren();
+    if (!allArchives.length) {
+      element('p', '尚未沉淀历史讲义。学习任意课程时，助手将自动留底原字幕与本地讲义（0 token），方便随时回看。', guidesList).className = 'muted';
+      return;
+    }
+    if (!filtered.length) {
+      element('p', '没有匹配的课程讲义。', guidesList).className = 'muted';
+      return;
+    }
+    for (const item of filtered) {
+      const row = element('div', '', guidesList);
+      row.className = 'guide-archive-item';
+      row.dataset.guideArchiveCourse = item.courseId;
+      const main = element('div', '', row);
+      main.className = 'guide-archive-main';
+      const titleEl = element('div', item.title || '未命名课程', main);
+      titleEl.className = 'guide-archive-title';
+      titleEl.title = item.title || '';
+      const meta = element('div', '', main);
+      meta.className = 'guide-archive-meta';
+      const statusText = item.status === 'ai' ? 'AI 精读' : item.status === 'no-subtitle' ? '无字幕' : '本地讲义';
+      const stTag = element('span', statusText, meta);
+      stTag.className = 'guide-status-tag';
+      stTag.dataset.status = item.status;
+      if (item.subjectTitle) element('span', item.subjectTitle, meta);
+      const timeStr = formatArchiveTime(item.updatedAt);
+      if (timeStr) element('span', timeStr, meta);
+      if (item.wrongCount > 0) {
+        element('span', `错题 ${item.wrongCount}`, meta).className = 'guide-wrong-tag';
+      }
+      const badge = createCourseGuideBadge(row);
+      updateCourseGuideBadge(badge, item.courseId, { isLive: Boolean(liveCid && String(liveCid) === String(item.courseId)) });
+    }
+  };
   const destroyKgMap = () => { try { kgMapHandle?.destroy?.(); } catch { /* ignore */ } kgMapHandle = null; kgMapRenderedFor = null; };
   const closeKnowledgeModal = () => {
     kg.abort();
@@ -1319,26 +1595,62 @@ export function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
-  const toggleInlineEvidence = ({ hostEl, triggerBtn, citation, sectionId, segIdx, onSeek }) => {
+  const formatUnverifiedLabel = reasonCode => {
+    const tag = shortUnverifiedTag(reasonCode);
+    return tag === '待核实' ? '待核实' : `待核实 · ${tag}`;
+  };
+
+  const resetMarginEvidence = () => {
+    if (!kgModal) return;
+    for (const node of kgModal.dialog.querySelectorAll('[data-cite-highlighted="true"]')) delete node.dataset.citeHighlighted;
+    for (const btn of kgModal.dialog.querySelectorAll('[data-cite-active="true"]')) delete btn.dataset.citeActive;
+    kgModal.evidenceSlot.replaceChildren();
+    kgModal.evidenceEmpty.hidden = false;
+    delete kgModal.evidenceSlot.dataset.autoPreview;
+  };
+
+  const toggleInlineEvidence = ({ hostEl, triggerBtn, citation, sectionId, segIdx, onSeek, autoPreview = false }) => {
     if (!hostEl || !citation) return;
-    const existingSlot = hostEl.querySelector(':scope > .kg-evidence-slot');
-    const sameTrigger = Boolean(existingSlot && triggerBtn?.dataset?.citeActive === 'true');
-    // Clear previous active buttons inside this host
-    for (const btn of hostEl.querySelectorAll('[data-cite-active="true"]')) delete btn.dataset.citeActive;
-    if (existingSlot) existingSlot.remove();
-    delete hostEl.dataset.citeHighlighted;
-    if (sameTrigger) return;
+    const useMargin = Boolean(kgModal?.evidenceSlot);
+    const wasAutoPreview = Boolean(useMargin && kgModal.evidenceSlot.dataset.autoPreview === 'true');
+    const sameTrigger = Boolean(triggerBtn?.dataset?.citeActive === 'true');
+    if (sameTrigger && !autoPreview && !wasAutoPreview) {
+      if (useMargin) resetMarginEvidence();
+      else {
+        const existingSlot = hostEl.querySelector(':scope > .kg-evidence-slot');
+        if (existingSlot) existingSlot.remove();
+        delete hostEl.dataset.citeHighlighted;
+        if (triggerBtn) delete triggerBtn.dataset.citeActive;
+      }
+      return;
+    }
+
+    if (useMargin) {
+      resetMarginEvidence();
+      kgModal.evidenceEmpty.hidden = true;
+      if (autoPreview) kgModal.evidenceSlot.dataset.autoPreview = 'true';
+    } else {
+      const existingSlot = hostEl.querySelector(':scope > .kg-evidence-slot');
+      for (const btn of hostEl.querySelectorAll('[data-cite-active="true"]')) delete btn.dataset.citeActive;
+      if (existingSlot) existingSlot.remove();
+      delete hostEl.dataset.citeHighlighted;
+    }
 
     hostEl.dataset.citeHighlighted = 'true';
     if (triggerBtn) triggerBtn.dataset.citeActive = 'true';
 
-    const slot = element('div', '', hostEl);
+    const targetHost = useMargin ? kgModal.evidenceSlot : hostEl;
+    const slot = element('div', '', targetHost);
     slot.className = 'kg-evidence-slot';
 
     const closeSelf = () => {
-      slot.remove();
-      delete hostEl.dataset.citeHighlighted;
-      if (triggerBtn) delete triggerBtn.dataset.citeActive;
+      if (useMargin) {
+        resetMarginEvidence();
+      } else {
+        slot.remove();
+        delete hostEl.dataset.citeHighlighted;
+        if (triggerBtn) delete triggerBtn.dataset.citeActive;
+      }
     };
 
     if (citation.verified) {
@@ -1361,10 +1673,8 @@ export function createPanel(win, controller, version, knowledge = null) {
       if (citation.refKey) card.dataset.refKey = citation.refKey;
 
       const head = element('div', '', card); head.className = 'kg-ev-head';
-      element('span', `原字幕证据 · ${displayId ? `${displayId} · ` : ''}${timeRange}（已核对）`, head);
-      const closeBtn = element('button', '收起', head);
-      closeBtn.type = 'button'; closeBtn.className = 'kg-mini-btn ghost'; closeBtn.dataset.action = 'kg-evidence-close';
-      closeBtn.addEventListener('click', ev => { ev.stopPropagation(); closeSelf(); });
+      element('span', `${displayId ? `${displayId} · ` : ''}${timeRange}`, head);
+      element('span', '✓ 已核对原文', head).className = 'kg-ev-verified-tag';
 
       if (prevSeg && prevSeg.text) {
         const prevBox = element('div', '', card); prevBox.className = 'kg-ev-neighbor'; prevBox.dataset.evNeighbor = 'prev';
@@ -1385,7 +1695,7 @@ export function createPanel(win, controller, version, knowledge = null) {
 
       const actions = element('div', '', card); actions.className = 'kg-ev-actions';
       const seekUnmuteBtn = element('button', '▶ 跳播并开声', actions);
-      seekUnmuteBtn.type = 'button'; seekUnmuteBtn.className = 'kg-mini-btn primary';
+      seekUnmuteBtn.type = 'button'; seekUnmuteBtn.className = 'kg-mini-btn';
       seekUnmuteBtn.dataset.action = 'kg-evidence-seek-unmute';
       seekUnmuteBtn.dataset.seekSeconds = String(Math.floor(citation.seconds || 0));
       seekUnmuteBtn.addEventListener('click', ev => {
@@ -1403,7 +1713,7 @@ export function createPanel(win, controller, version, knowledge = null) {
       });
 
       if (citation.refKey) {
-        const gotoDetailBtn = element('button', '在细读中定位', actions);
+        const gotoDetailBtn = element('button', '在细读中定位 →', actions);
         gotoDetailBtn.type = 'button'; gotoDetailBtn.className = 'kg-mini-btn ghost';
         gotoDetailBtn.dataset.action = 'kg-evidence-goto-detail';
         gotoDetailBtn.addEventListener('click', ev => {
@@ -1422,7 +1732,8 @@ export function createPanel(win, controller, version, knowledge = null) {
     if (citation.reasonCode) card.dataset.reasonCode = citation.reasonCode;
 
     const head = element('div', '', card); head.className = 'kg-ev-head';
-    element('span', `⚠ 不可信 / 未核实引用（${shortUnverifiedTag(citation.reasonCode)}）`, head);
+    const unvTag = shortUnverifiedTag(citation.reasonCode);
+    element('span', unvTag === '待核实' ? '未核实引用' : `未核实引用 · ${unvTag}`, head);
     const closeBtn = element('button', '收起', head);
     closeBtn.type = 'button'; closeBtn.className = 'kg-mini-btn ghost'; closeBtn.dataset.action = 'kg-evidence-close';
     closeBtn.addEventListener('click', ev => { ev.stopPropagation(); closeSelf(); });
@@ -1488,10 +1799,10 @@ export function createPanel(win, controller, version, knowledge = null) {
       btn.dataset.seekSeconds = String(Math.floor(citation.seconds || 0));
       btn.title = '点击原地标黄并展开原字幕证据（再决定是否跳播开声）';
     } else {
-      btn.textContent = `⚠ 未核实 · ${shortUnverifiedTag(citation.reasonCode)}`;
+      btn.textContent = formatUnverifiedLabel(citation.reasonCode);
       btn.className = 'kg-cite-btn kg-cite-unverified';
       if (citation.reasonCode) btn.dataset.reasonCode = citation.reasonCode;
-      btn.title = '该引用未通过原字幕核验，点击查看详情与 AI 原始表述';
+      btn.title = '该引用未通过原字幕核验，点击在右侧边注查看详情与 AI 原始表述';
     }
     btn.addEventListener('click', ev => {
       ev.stopPropagation();
@@ -1550,7 +1861,7 @@ export function createPanel(win, controller, version, knowledge = null) {
 
     const bodyBox = element('div', '', callout); bodyBox.className = 'kg-source-callout-body';
     const titleText = isPartial
-      ? '部分课节为本地摘要（未使用 AI），开启/修复 AI 解读可获得完整讲解'
+      ? '部分课节已降级为本地摘要'
       : '当前为本地摘要（未使用 AI），开启/修复 AI 解读可获得完整讲解';
     const titleEl = element('div', titleText, bodyBox);
     titleEl.className = 'kg-source-callout-title';
@@ -1560,8 +1871,8 @@ export function createPanel(win, controller, version, knowledge = null) {
     if (isPartial) {
       const detail = failedList.slice(0, 2).map(f => `《${f.title || '课节'}》（${f.reason || '调用失败'}）`).join('、');
       descText = detail
-        ? `降级原因：${detail}${failedList.length > 2 ? ` 等 ${failedList.length} 节` : ''}调用失败，已自动降级为本地摘要；其余课节为 AI 生成。`
-        : (tree.fallbackReason || '部分课节 AI 解读失败，已局部降级为本地摘要。');
+        ? `${detail}${failedList.length > 2 ? ` 等 ${failedList.length} 节` : ''}已改用本地摘要，其余课节为 AI 生成。`
+        : (tree.fallbackReason || '部分课节 AI 解读失败，已局部改用本地摘要。');
     } else if (isFallback) {
       const rawReason = String(failedList[0]?.reason || tree.fallbackReason || 'AI 调用失败').trim();
       descText = rawReason.startsWith('降级原因') ? rawReason : `降级原因：${rawReason}`;
@@ -1612,8 +1923,10 @@ export function createPanel(win, controller, version, knowledge = null) {
     if (sections.length > 1) {
       const courseCard = element('div', '', container); courseCard.className = 'kg-card kg-card-course'; courseCard.dataset.kgCourseOverview = '';
       const head = element('div', '', courseCard); head.className = 'kg-card-head';
-      element('h3', `整门课总览 · ${tree.scopeLabel || `共 ${sections.length} 节`}`, head);
+      element('h3', '整门课总览', head);
       const headRight = element('div', '', head); headRight.className = 'kg-card-head-right';
+      const cleanScopeSub = String(tree.scopeLabel || `共 ${sections.length} 节`).replace(/^整门课[（(]?(.*)[）)]?$/u, '$1').trim() || `共 ${sections.length} 节`;
+      element('span', cleanScopeSub, headRight);
       const courseSource = tree.noSubtitle
         ? { text: '无字幕', tone: 'nosub', source: 'nosub' }
         : (usedAi && !isFallback)
@@ -1627,8 +1940,8 @@ export function createPanel(win, controller, version, knowledge = null) {
       courseSourceBadge.className = 'kg-badge';
       courseSourceBadge.dataset.tone = courseSource.tone;
       courseSourceBadge.dataset.kgSourceBadge = courseSource.source;
-      const mapJump = element('button', '查看全课导图 →', headRight); mapJump.type = 'button'; mapJump.className = 'kg-mini-btn ghost';
-      mapJump.addEventListener('click', () => onSwitchTab('map'));
+      // Avoid 3x repetition when header badge + partial fallback callout already announce partial fallback
+      if (usedAi && isFallback) courseSourceBadge.hidden = true;
       const themes = Array.isArray(tree.courseThemes) ? tree.courseThemes.map(t => cleanDisplayText(t, 24)).filter(Boolean) : [];
       if (themes.length) {
         const themeBar = element('div', '', courseCard); themeBar.className = 'kg-theme-bar'; themeBar.dataset.kgCourseThemes = '';
@@ -1649,7 +1962,7 @@ export function createPanel(win, controller, version, knowledge = null) {
         const ol = element('ol', '', courseCard); ol.className = 'kg-kp-list'; ol.dataset.kgCourseKeypoints = '';
         cleanCourseKps.forEach((kp, idx) => {
           const li = element('li', '', ol); li.className = 'kg-kp-item';
-          element('span', String(idx + 1), li).className = 'kg-kp-num';
+          element('span', String(idx + 1).padStart(2, '0'), li).className = 'kg-kp-num';
           const textWrap = element('span', kp.text, li); textWrap.className = 'kg-kp-text';
           const meta = element('span', '', li); meta.className = 'kg-kp-meta';
           const secIdx = Number.isFinite(kp.sectionIndex) ? kp.sectionIndex
@@ -1717,7 +2030,7 @@ export function createPanel(win, controller, version, knowledge = null) {
         const ol = element('ol', '', card); ol.className = 'kg-kp-list'; ol.dataset.kgKeypoints = '';
         cleanSecKps.forEach((kp, idx) => {
           const li = element('li', '', ol); li.className = 'kg-kp-item';
-          element('span', String(idx + 1), li).className = 'kg-kp-num';
+          element('span', String(idx + 1).padStart(2, '0'), li).className = 'kg-kp-num';
           element('span', kp.text, li).className = 'kg-kp-text';
           createCitationBtn(li, { item: kp, sectionId: sec.sectionId || 'current', hostEl: li, onSeek });
         });
@@ -1918,16 +2231,14 @@ export function createPanel(win, controller, version, knowledge = null) {
     });
     kgMapRenderedFor = token;
     if (kgModal) {
-      kgModal.engineFoot.textContent = kgMapHandle.engine === 'markmap'
-        ? '导图引擎：markmap（支持滚轮缩放、拖拽、点击节点折叠及点击 mm:ss 跳播）'
-        : '导图引擎：内置交互 SVG 导图（markmap CDN 未加载或离线降级，支持缩放/拖拽/折叠/点击 mm:ss 跳播）';
+      kgModal.engineFoot.textContent = '滚轮缩放 · 拖拽画布 · 点击节点折叠或点击时间跳播';
       if (kgActiveTab === 'map') fitSoon();
     }
   };
 
   let kgFocusSectionId = null;
   let kgActiveChatSessionId = null;
-  let kgQaExpanded = false;
+  let kgQaExpanded = true;
   let kgQaBusy = false;
   let kgQuizBusy = false;
   let kgQaAbort = null;
@@ -1982,10 +2293,9 @@ export function createPanel(win, controller, version, knowledge = null) {
 
   const openAiSettingsFromModal = () => {
     closeKnowledgeModal();
+    adding = false;
     setOpen(true);
-    settingsBox.open = true;
-    syncAiForm();
-    try { aiGroup.scrollIntoView?.({ block: 'nearest' }); } catch { /* ignore */ }
+    setPanelTab('ai');
     if (aiApiKey.value.trim()) aiModel.focus();
     else aiApiKey.focus();
   };
@@ -2012,7 +2322,7 @@ export function createPanel(win, controller, version, knowledge = null) {
         btn.title = `点击原地标黄并展开原字幕 ${cite.displayId || ''}（${cite.timestamp}）`;
       } else {
         btn.className = 'kg-inline-cite kg-cite-unverified';
-        btn.textContent = `⚠ 未核实(${cite.rawRef || cite.displayId || '?'})`;
+        btn.textContent = `待核实(${cite.rawRef || cite.displayId || '?'})`;
         if (cite.reasonCode) btn.dataset.reasonCode = cite.reasonCode;
         btn.title = '该引用未通过原字幕核验，点击查看核验详情';
       }
@@ -2077,15 +2387,11 @@ export function createPanel(win, controller, version, knowledge = null) {
     const okCount = logs.length - failCount;
     kgModal.subDiagWrap.hidden = !hasLogs;
     kgModal.subDiagPre.textContent = hasLogs ? formatSubtitleDiagnosticsText(logs) : '';
-    const estCourse = kgLastResult?.estimates?.course;
-    const tokenHint = estCourse && estCourse.totalTokens > 0
-      ? `~${estCourse.totalTokens >= 1000 ? `${(estCourse.totalTokens / 1000).toFixed(1)}k` : estCourse.totalTokens} tokens`
-      : '0 tokens';
     kgModal.metaSummary.textContent = hasLogs
       ? (okCount === 0
-        ? `ⓘ 估算与诊断 · ${tokenHint} · 字幕 ${logs.length} 路未命中`
-        : `ⓘ 估算与诊断 · ${tokenHint} · 诊断 ${logs.length} 条`)
-      : `ⓘ 预估 · ${tokenHint}`;
+        ? `字幕 ${logs.length} 路未命中 ⓘ`
+        : `用量 · 诊断 ${logs.length} 条 ⓘ`)
+      : '用量 ⓘ';
   };
 
   const syncSubtitleControls = () => {
@@ -2123,7 +2429,10 @@ export function createPanel(win, controller, version, knowledge = null) {
     const sessions = stored.sessions || [];
     const curSession = stored.session || null;
 
-    kgModal.qaTitle.textContent = `💬 问答 · 《${sectionTitle}》${focusedHasSub ? ` (${messages.length})` : ''}`;
+    kgModal.qaTitle.textContent = focusedHasSub
+      ? `课节问答 · ${sectionTitle}`
+      : `课节问答 · ${sectionTitle}（无字幕）`;
+    kgModal.qaTitle.title = kgModal.qaTitle.textContent;
     if (kgModal.qaSessionSelect) {
       kgModal.qaSessionSelect.replaceChildren();
       for (const s of sessions) {
@@ -2134,7 +2443,7 @@ export function createPanel(win, controller, version, knowledge = null) {
       kgModal.qaSessionSelect.value = kgActiveChatSessionId;
       kgModal.qaSessionSelect.hidden = sessions.length <= 1 && curSession?.kind !== 'deepdive';
     }
-    kgModal.qaToggleBtn.textContent = kgQaExpanded ? '收起 ▾' : `对话 (${messages.length}) ▴`;
+    kgModal.qaToggleBtn.textContent = kgQaExpanded ? '收起 ▾' : `展开 (${messages.length}) ▴`;
     kgModal.qaClearBtn.hidden = messages.length === 0;
     kgModal.qaNoSub.hidden = focusedHasSub;
     if (!focusedHasSub) {
@@ -2145,8 +2454,8 @@ export function createPanel(win, controller, version, knowledge = null) {
       ? '本课无字幕，暂不可提问'
       : hasKey
         ? (curSession?.kind === 'deepdive'
-          ? '独立错题深挖会话（确认预填内容后按回车或点发送）'
-          : `针对《${sectionTitle}》提问（回车发送）`)
+          ? '独立错题深挖会话（确认后回车发送）'
+          : '针对本节继续追问…')
         : '需先配置 AI';
     kgModal.qaSendBtn.disabled = kgQaBusy || !hasKey || !focusedHasSub;
     kgModal.qaSendBtn.title = !focusedHasSub ? '本课无字幕，无法基于字幕提问' : '';
@@ -2191,7 +2500,7 @@ export function createPanel(win, controller, version, knowledge = null) {
                   chip.dataset.seekSeconds = String(Math.floor(c.seconds || 0));
                   chip.title = '点击原地标黄并展开原字幕证据';
                 } else {
-                  chip.textContent = `⚠ 未核实 · ${shortUnverifiedTag(c.reasonCode)} (${c.rawRef || '?'})`;
+                  chip.textContent = `${formatUnverifiedLabel(c.reasonCode)} (${c.rawRef || '?'})`;
                   chip.className = 'kg-qa-cite kg-cite-unverified';
                   if (c.reasonCode) chip.dataset.reasonCode = c.reasonCode;
                   chip.title = '该引用未通过原字幕查表校验，点击查看详情';
@@ -2338,7 +2647,7 @@ export function createPanel(win, controller, version, knowledge = null) {
 
     if (stored) {
       const tm = formatCacheClock(stored.cachedAt);
-      const badge = element('span', `本地缓存试题${tm ? ` · ${tm}` : ''}（0 token）`, headCard);
+      const badge = element('span', `本地缓存试题${tm ? ` · ${tm}` : ''}`, headCard);
       badge.className = 'kg-badge'; badge.dataset.tone = 'cache'; badge.dataset.kgQuizCache = '';
     }
 
@@ -2366,8 +2675,8 @@ export function createPanel(win, controller, version, knowledge = null) {
       const graded = gradeSectionQuiz(stored.questions, answers);
       const scoreBar = element('div', '', container); scoreBar.className = 'kg-score-bar'; scoreBar.dataset.kgQuizScore = '';
       const scoreText = graded.choiceTotal > 0
-        ? `选择题得分：${graded.choiceCorrect} / ${graded.choiceTotal}（${graded.percent}%）${graded.shortTotal ? ` · 含 ${graded.shortTotal} 道简答题（供对照自评，不自动判分）` : ''}`
-        : `共 ${graded.shortTotal} 道简答题（供对照自评，不做自动判分）`;
+        ? `选择题得分：${graded.choiceCorrect} / ${graded.choiceTotal}（${graded.percent}%）${graded.shortTotal ? ` · 另含 ${graded.shortTotal} 道简答题` : ''}`
+        : `共 ${graded.shortTotal} 道简答题（对照参考答案自评）`;
       element('span', scoreText, scoreBar);
       const resetAns = element('button', '重做本题组', scoreBar); resetAns.type = 'button'; resetAns.className = 'kg-mini-btn ghost';
       resetAns.addEventListener('click', () => {
@@ -2377,12 +2686,17 @@ export function createPanel(win, controller, version, knowledge = null) {
     }
 
     const gradedMap = attempt.submitted ? gradeSectionQuiz(stored.questions, answers).details : {};
+    let firstQuizCitePreview = null;
     stored.questions.forEach((q, idx) => {
       const qCard = element('div', '', container); qCard.className = 'kg-card'; qCard.dataset.kgQuizItem = q.id;
       const qHead = element('div', '', qCard); qHead.className = 'kg-card-head';
       const typeLabel = q.type === 'choice' ? '选择题' : '简答题';
       element('h3', `${idx + 1}. [${typeLabel}] ${q.question}`, qHead);
-      createCitationBtn(qHead, { item: q, sectionId, hostEl: qCard, onSeek: handleKgSeek });
+      const qCiteBtn = createCitationBtn(qHead, { item: q, sectionId, hostEl: qCard, onSeek: handleKgSeek });
+      if (!firstQuizCitePreview && qCiteBtn && qCiteBtn.dataset.citeStatus === 'verified') {
+        const citeObj = resolveCitationForItem(q, sectionId);
+        if (citeObj?.verified) firstQuizCitePreview = { hostEl: qCard, triggerBtn: qCiteBtn, citation: citeObj, sectionId };
+      }
 
       if (q.type === 'choice') {
         const optList = element('div', '', qCard); optList.className = 'kg-opt-list';
@@ -2405,10 +2719,10 @@ export function createPanel(win, controller, version, knowledge = null) {
         });
         if (gInfo) {
           const fbRow = element('div', '', qCard); fbRow.className = 'kg-wrong-bar';
-          const fb = element('p', gInfo.correct ? '✅ 回答正确' : `❌ 回答有误（正确答案：${q.answerLetter}）`, fbRow);
+          const fb = element('p', gInfo.correct ? '✓ 回答正确' : `✕ 回答有误（正确答案：${q.answerLetter}）`, fbRow);
           fb.className = gInfo.correct ? 'muted' : 'status';
           if (!gInfo.correct) {
-            const deepBtn = element('button', '🔍 深挖这道题', fbRow);
+            const deepBtn = element('button', '深挖这道题 →', fbRow);
             deepBtn.type = 'button';
             deepBtn.className = 'kg-mini-btn soft';
             deepBtn.dataset.action = 'kg-quiz-deepdive';
@@ -2441,14 +2755,22 @@ export function createPanel(win, controller, version, knowledge = null) {
       if (q.explanation) {
         const expText = element('div', '', expBody);
         renderTextWithCitations(expText, `解析：${q.explanation}`, sectionId, expBody, handleKgSeek, q.citation ? [q.citation] : []);
-      }
-      if (q.citation || (Number.isFinite(q.seconds) && q.seconds >= 0)) {
+      } else if (q.citation || (Number.isFinite(q.seconds) && q.seconds >= 0)) {
         const jumpRow = element('div', '', expBody); jumpRow.className = 'row';
         const isVerified = q.citation ? q.citation.verified : true;
-        element('small', isVerified ? `原字幕依据：${q.segId ? `[${q.segId}] ` : ''}${Number.isFinite(q.seconds) ? `约第 ${Math.floor(q.seconds / 60) + 1} 分钟` : ''}` : '原字幕依据：未通过核验', jumpRow).className = 'muted';
+        element('small', isVerified ? '原字幕依据' : '原字幕依据：未通过核验', jumpRow).className = 'muted';
         createCitationBtn(jumpRow, { item: q, sectionId, hostEl: expBody, onSeek: handleKgSeek });
       }
     });
+
+    if (kgActiveTab === 'quiz' && firstQuizCitePreview) {
+      toggleInlineEvidence({
+        ...firstQuizCitePreview,
+        segIdx: getSectionSegmentIndex(firstQuizCitePreview.citation.sectionId || sectionId),
+        onSeek: handleKgSeek,
+        autoPreview: true,
+      });
+    }
 
     if (!attempt.submitted) {
       const footer = element('div', '', container); footer.className = 'buttons';
@@ -2504,7 +2826,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
-  const openKnowledgeModal = async ({ targetSectionId = null, scope = null, initialTab = 'quick' } = {}) => {
+  const openKnowledgeModal = async ({ courseId = null, targetSectionId = null, scope = null, initialTab = 'quick' } = {}) => {
     if (!kgModal) {
       const backdrop = element('div', '', root); backdrop.className = 'kg-backdrop'; backdrop.dataset.knowledgeModal = '';
       const dialog = element('div', '', backdrop); dialog.className = 'kg-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-label', '课程知识点导览与导图');
@@ -2515,28 +2837,10 @@ export function createPanel(win, controller, version, knowledge = null) {
       const kgBadge = element('span', '本地摘要（未使用 AI）', titleWrap); kgBadge.className = 'kg-badge'; kgBadge.dataset.tone = 'local'; kgBadge.dataset.kgMode = '';
       const kgScopeBadge = element('span', '', titleWrap); kgScopeBadge.className = 'kg-badge'; kgScopeBadge.dataset.tone = 'scope'; kgScopeBadge.dataset.kgScope = ''; kgScopeBadge.hidden = true;
       const kgCacheBadge = element('span', '', titleWrap); kgCacheBadge.className = 'kg-badge'; kgCacheBadge.dataset.tone = 'cache'; kgCacheBadge.dataset.kgCache = ''; kgCacheBadge.hidden = true;
+
       const headControls = element('div', '', headTop); headControls.className = 'kg-head-controls';
-      const cfgBtn = button('kg-open-settings', '⚙ 设置', headControls, openAiSettingsFromModal, false); cfgBtn.className = 'ghost kg-mini-btn'; cfgBtn.title = 'AI 设置';
-      const closeBtn = button('kg-close', '✕', headControls, () => closeKnowledgeModal(), false); closeBtn.className = 'ghost kg-mini-btn'; closeBtn.setAttribute('aria-label', '关闭');
-
-      const headRow2 = element('div', '', head); headRow2.className = 'kg-head-row2';
-      const secPickerWrap = element('div', '', headRow2); secPickerWrap.className = 'kg-sec-picker-wrap'; secPickerWrap.hidden = true;
-      const secPicker = element('select', '', secPickerWrap); secPicker.className = 'kg-sec-picker'; secPicker.dataset.kgSectionPicker = ''; secPicker.setAttribute('aria-label', '选择当前查看与问答的课节');
-      secPicker.addEventListener('change', async () => {
-        kgFocusSectionId = secPicker.value || null;
-        kgActiveChatSessionId = null;
-        await runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: false, preferCacheOnOpen: true });
-      });
-      const triggerRow = element('div', '', headRow2); triggerRow.className = 'diag-actions';
-      const secAiBtn = button('kg-ai-section', 'AI 解读本节', triggerRow, () => runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }), false); secAiBtn.className = 'primary';
-      const courseAiBtn = button('kg-ai-course', 'AI 解读全课', triggerRow, () => runKnowledge({ scope: 'course', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }), false);
-      const quizAiBtn = button('kg-ai-quiz', '出题', triggerRow, () => runSectionQuiz({ forceRefresh: false }), false);
-      const zeroBtn = button('kg-zero-ai', '本地摘要', triggerRow, () => runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: false, forceRefresh: false }), false); zeroBtn.className = 'ghost'; zeroBtn.title = '切换为本地字幕规则摘要（不消耗 AI token）';
-      const regenBtn = button('kg-regenerate', '重生成', triggerRow, () => runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: true }), false); regenBtn.className = 'ghost'; regenBtn.hidden = true;
-      const abortBtn = button('kg-abort', '停止', triggerRow, () => { kg.abort(); kgQaAbort?.abort?.(); kgQuizAbort?.abort?.(); }, false); abortBtn.className = 'danger'; abortBtn.hidden = true;
-
-      const metaFold = element('details', '', dialog); metaFold.className = 'kg-meta-fold'; metaFold.dataset.kgMetaFold = ''; metaFold.open = false;
-      const metaSummary = element('summary', 'ⓘ 估算与诊断', metaFold); metaSummary.dataset.kgMetaSummary = '';
+      const metaFold = element('details', '', headControls); metaFold.className = 'kg-meta-fold'; metaFold.dataset.kgMetaFold = ''; metaFold.open = false;
+      const metaSummary = element('summary', '0 tokens ⓘ', metaFold); metaSummary.dataset.kgMetaSummary = '';
       const metaBody = element('div', '', metaFold); metaBody.className = 'kg-meta-body';
       const estimateBar = element('div', '', metaBody); estimateBar.className = 'kg-estimate'; estimateBar.dataset.kgEstimate = '';
       const subDiagWrap = element('div', '', metaBody); subDiagWrap.dataset.kgSubDiag = ''; subDiagWrap.hidden = true;
@@ -2552,28 +2856,56 @@ export function createPanel(win, controller, version, knowledge = null) {
       }, false); copySubDiagBtn.className = 'kg-mini-btn ghost';
       const subDiagPre = element('pre', '', subDiagWrap); subDiagPre.className = 'kg-diag-pre'; subDiagPre.dataset.kgSubDiagLog = '';
 
-      const banner = element('div', '', dialog); banner.className = 'kg-banner'; banner.dataset.kgBanner = ''; banner.hidden = true;
-      const toolbar = element('div', '', dialog); toolbar.className = 'kg-toolbar';
-      const tabs = element('div', '', toolbar); tabs.className = 'kg-tabs';
+      const cfgBtn = button('kg-open-settings', '设置', headControls, openAiSettingsFromModal, false); cfgBtn.className = 'ghost kg-mini-btn'; cfgBtn.title = 'AI 设置';
+      const closeBtn = button('kg-close', '✕', headControls, () => closeKnowledgeModal(), false); closeBtn.className = 'ghost kg-mini-btn'; closeBtn.setAttribute('aria-label', '关闭');
+
+      const headRow2 = element('div', '', head); headRow2.className = 'kg-head-row2';
+      const tabs = element('div', '', headRow2); tabs.className = 'kg-tabs';
       const tabButtons = {};
-      for (const [id, label] of [['quick', '速览'], ['detail', '细读'], ['quiz', '自测'], ['map', '导图'], ['md', 'MD']]) {
+      for (const [id, label] of [['quick', '速览'], ['detail', '细读'], ['quiz', '自测'], ['map', '导图'], ['md', 'Markdown']]) {
         const tb = button(`kg-tab-${id}`, label, tabs, () => switchKgTab(id), false);
         tb.setAttribute('aria-selected', String(id === kgActiveTab));
         tabButtons[id] = tb;
       }
-      const toolRight = element('div', '', toolbar); toolRight.className = 'diag-actions';
-      const fitBtn = button('kg-fit', '适应', toolRight, () => kgMapHandle?.fit?.(), false); fitBtn.className = 'ghost';
-      const copyMdBtn = button('kg-copy-md', '复制', toolRight, async () => {
+
+      const row2Right = element('div', '', headRow2); row2Right.className = 'kg-row2-right';
+      const mapControls = element('div', '', row2Right); mapControls.className = 'kg-map-controls'; mapControls.hidden = true;
+      const mapZoomOutBtn = button('kg-map-zoom-out', '−', mapControls, () => kgMapHandle?.zoomOut?.(), false); mapZoomOutBtn.title = '缩小画布';
+      const mapFitTopBtn = button('kg-map-fit', '适应画布', mapControls, () => kgMapHandle?.fit?.(), false); mapFitTopBtn.className = 'soft';
+      const mapZoomInBtn = button('kg-map-zoom-in', '+', mapControls, () => kgMapHandle?.zoomIn?.(), false); mapZoomInBtn.title = '放大画布';
+      const secPickerWrap = element('div', '', row2Right); secPickerWrap.className = 'kg-sec-picker-wrap'; secPickerWrap.hidden = true;
+      const secPicker = element('select', '', secPickerWrap); secPicker.className = 'kg-sec-picker'; secPicker.dataset.kgSectionPicker = ''; secPicker.setAttribute('aria-label', '选择当前查看与问答的课节');
+      secPicker.addEventListener('change', async () => {
+        kgFocusSectionId = secPicker.value || null;
+        kgActiveChatSessionId = null;
+        await runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: false, preferCacheOnOpen: true });
+      });
+      const secAiBtn = button('kg-ai-section', 'AI 解读本节', row2Right, () => runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }), false); secAiBtn.className = 'primary';
+      const abortBtn = button('kg-abort', '停止', row2Right, () => { kg.abort(); kgQaAbort?.abort?.(); kgQuizAbort?.abort?.(); }, false); abortBtn.className = 'danger'; abortBtn.hidden = true;
+
+      const moreMenu = element('details', '', row2Right); moreMenu.className = 'kg-more-menu'; moreMenu.dataset.kgMoreMenu = '';
+      element('summary', '更多 ▾', moreMenu);
+      const morePanel = element('div', '', moreMenu); morePanel.className = 'kg-more-panel';
+      const closeMore = () => { moreMenu.open = false; };
+      const courseAiBtn = button('kg-ai-course', 'AI 解读全课', morePanel, () => { closeMore(); return runKnowledge({ scope: 'course', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }); }, false);
+      const quizAiBtn = button('kg-ai-quiz', '生成自测题', morePanel, () => { closeMore(); return runSectionQuiz({ forceRefresh: false }); }, false);
+      const zeroBtn = button('kg-zero-ai', '切换本地摘要', morePanel, () => { closeMore(); return runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: false, forceRefresh: false }); }, false); zeroBtn.title = '切换为本地字幕规则摘要（不消耗 AI token）';
+      const regenBtn = button('kg-regenerate', '重新生成', morePanel, () => { closeMore(); return runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: true }); }, false); regenBtn.hidden = true;
+      element('div', '', morePanel).className = 'kg-more-sep';
+      const fitBtn = button('kg-fit', '导图自适应', morePanel, () => { closeMore(); kgMapHandle?.fit?.(); }, false);
+      const copyMdBtn = button('kg-copy-md', '复制 Markdown', morePanel, async () => {
+        closeMore();
         const fullMd = kgLastResult?.tree ? buildKnowledgeMarkdown(kgLastResult.tree, { includeExtras: true }) : kgLastResult?.markdown;
         if (!fullMd) return;
         if (win.navigator?.clipboard?.writeText) {
           await win.navigator.clipboard.writeText(fullMd);
           setKgBanner('已复制 Markdown', 'info');
         } else {
-          setKgBanner('请切至 MD 标签手动复制', 'info');
+          setKgBanner('请切至 Markdown 标签手动复制', 'info');
         }
-      }, false); copyMdBtn.className = 'ghost';
-      const dlMdBtn = button('kg-download-md', '导出', toolRight, () => {
+      }, false);
+      const dlMdBtn = button('kg-download-md', '导出 .md 文件', morePanel, () => {
+        closeMore();
         const fullMd = kgLastResult?.tree ? buildKnowledgeMarkdown(kgLastResult.tree, { includeExtras: true }) : kgLastResult?.markdown;
         if (!fullMd || typeof win.Blob !== 'function' || typeof win.URL?.createObjectURL !== 'function') return;
         const blob = new win.Blob([fullMd], { type: 'text/markdown;charset=utf-8' });
@@ -2582,31 +2914,49 @@ export function createPanel(win, controller, version, knowledge = null) {
         const safeName = String(kgLastResult.tree?.courseTitle || '课程导览').replace(/[\\/:*?"<>|\x00-\x1f]+/gu, '_').slice(0, 60);
         a.href = url; a.download = `${safeName}-知识点导览.md`; a.click();
         win.URL.revokeObjectURL(url);
-      }, false); dlMdBtn.className = 'ghost';
-      const kgBody = element('div', '', dialog); kgBody.className = 'kg-body';
+      }, false);
+
+      dialog.addEventListener('click', ev => {
+        if (moreMenu.open && !moreMenu.contains(ev.target)) moreMenu.open = false;
+        if (metaFold.open && !metaFold.contains(ev.target)) metaFold.open = false;
+      });
+
+      const banner = element('div', '', dialog); banner.className = 'kg-banner'; banner.dataset.kgBanner = ''; banner.hidden = true;
+
+      // Two-Column Editorial Workspace: Left Main Reading Paper + Right Marginia & Q&A
+      const workspace = element('div', '', dialog); workspace.className = 'kg-workspace'; workspace.dataset.tab = kgActiveTab;
+      const kgBody = element('div', '', workspace); kgBody.className = 'kg-body';
       const quickPane = element('div', '', kgBody); quickPane.className = 'kg-scroll'; quickPane.dataset.kgPane = 'quick';
       const detailPane = element('div', '', kgBody); detailPane.className = 'kg-scroll'; detailPane.dataset.kgPane = 'detail'; detailPane.hidden = true;
       const quizPane = element('div', '', kgBody); quizPane.className = 'kg-scroll'; quizPane.dataset.kgPane = 'quiz'; quizPane.hidden = true;
       const mapPane = element('div', '', kgBody); mapPane.className = 'kg-pane'; mapPane.dataset.kgPane = 'map'; mapPane.hidden = true;
       const svgWrap = element('div', '', mapPane); svgWrap.className = 'kg-svg-wrap';
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.dataset.kgSvg = ''; svgWrap.append(svg);
-      const engineFoot = element('div', '导图加载中…', mapPane); engineFoot.className = 'kg-engine-foot'; engineFoot.dataset.kgEngine = '';
+      const engineFoot = element('div', '滚轮缩放 · 拖拽画布 · 点击节点折叠或点击时间跳播', mapPane); engineFoot.className = 'kg-engine-foot'; engineFoot.dataset.kgEngine = '';
       const mdPane = element('div', '', kgBody); mdPane.className = 'kg-md-pane'; mdPane.dataset.kgPane = 'md'; mdPane.hidden = true;
       const mdPre = element('pre', '', mdPane); mdPre.dataset.kgMd = '';
 
-      // Persistent bottom section-level AI Q&A dock
-      const qaDock = element('div', '', dialog); qaDock.className = 'kg-qa-dock'; qaDock.dataset.kgQaDock = '';
+      const marginCol = element('aside', '', workspace); marginCol.className = 'kg-margin-col'; marginCol.dataset.kgMargin = '';
+      const marginEvidence = element('div', '', marginCol); marginEvidence.className = 'kg-margin-evidence';
+      const marginHead = element('div', '', marginEvidence); marginHead.className = 'kg-margin-label-row';
+      element('strong', '原字幕边注', marginHead);
+      element('span', '点击左侧角标对照原话', marginHead);
+      const evidenceEmpty = element('div', '点击左侧任意要点或时间角标，在此对照原字幕前后文并一键跳播开声。', marginEvidence); evidenceEmpty.className = 'kg-margin-empty';
+      const evidenceSlot = element('div', '', marginEvidence); evidenceSlot.dataset.kgMarginEvidence = '';
+
+      // Section-level AI Q&A integrated into lower half of right margin
+      const qaDock = element('div', '', marginCol); qaDock.className = 'kg-qa-dock'; qaDock.dataset.kgQaDock = '';
       const qaBar = element('div', '', qaDock); qaBar.className = 'kg-qa-bar';
-      const qaTitleWrap = element('div', '', qaBar); qaTitleWrap.className = 'kg-qa-session-wrap';
-      const qaTitle = element('strong', '💬 问答', qaTitleWrap); qaTitle.dataset.kgQaTitle = '';
-      const qaSessionSelect = element('select', '', qaTitleWrap); qaSessionSelect.className = 'kg-qa-session-select'; qaSessionSelect.dataset.kgQaSession = ''; qaSessionSelect.setAttribute('aria-label', '选择问答会话'); qaSessionSelect.hidden = true;
+      const qaTitle = element('strong', '课节问答', qaBar); qaTitle.dataset.kgQaTitle = '';
+      const qaBarSub = element('div', '', qaBar); qaBarSub.className = 'kg-qa-bar-sub';
+      const qaSessionSelect = element('select', '', qaBarSub); qaSessionSelect.className = 'kg-qa-session-select'; qaSessionSelect.dataset.kgQaSession = ''; qaSessionSelect.setAttribute('aria-label', '选择问答会话'); qaSessionSelect.hidden = true;
       qaSessionSelect.addEventListener('change', () => {
         const sec = resolveFocusedSection();
         kgActiveChatSessionId = qaSessionSelect.value || null;
         switchSectionChatSession(win, getCurrentCourseId(), sec?.sectionId || 'current', kgActiveChatSessionId);
         renderQaDock();
       });
-      const qaBarActions = element('div', '', qaBar); qaBarActions.className = 'diag-actions';
+      const qaBarActions = element('div', '', qaBarSub); qaBarActions.className = 'diag-actions';
       const qaNewSessionBtn = button('kg-qa-new-session', '+ 新会话', qaBarActions, () => {
         const sec = resolveFocusedSection();
         const created = createSectionChatSession(win, getCurrentCourseId(), sec?.sectionId || 'current', { kind: 'general' });
@@ -2614,7 +2964,7 @@ export function createPanel(win, controller, version, knowledge = null) {
         kgQaExpanded = true;
         renderQaDock();
       }, false); qaNewSessionBtn.className = 'ghost';
-      const qaToggleBtn = button('kg-qa-toggle', '对话 ▴', qaBarActions, () => { kgQaExpanded = !kgQaExpanded; renderQaDock(); }, false); qaToggleBtn.className = 'ghost';
+      const qaToggleBtn = button('kg-qa-toggle', '收起 ▾', qaBarActions, () => { kgQaExpanded = !kgQaExpanded; renderQaDock(); }, false); qaToggleBtn.className = 'ghost';
       const qaClearBtn = button('kg-qa-clear', '清空', qaBarActions, () => {
         const sec = resolveFocusedSection();
         clearSectionChat(win, getCurrentCourseId(), sec?.sectionId || 'current', kgActiveChatSessionId);
@@ -2623,20 +2973,21 @@ export function createPanel(win, controller, version, knowledge = null) {
       const qaNoSub = element('div', '', qaDock); qaNoSub.className = 'kg-qa-nosub'; qaNoSub.dataset.kgQaNosub = ''; qaNoSub.hidden = true;
       const qaNoAi = element('div', '', qaDock); qaNoAi.className = 'kg-qa-noai'; qaNoAi.dataset.kgQaNoai = ''; qaNoAi.hidden = true;
       element('span', '需先配置 AI 才可提问', qaNoAi);
-      const qaGoCfg = button('kg-qa-go-settings', '去设置', qaNoAi, openAiSettingsFromModal, false); qaGoCfg.className = 'kg-mini-btn primary';
+      const qaGoCfg = button('kg-qa-go-settings', '去设置', qaNoAi, openAiSettingsFromModal, false); qaGoCfg.className = 'kg-mini-btn ghost';
       const qaThread = element('div', '', qaDock); qaThread.className = 'kg-qa-thread'; qaThread.dataset.kgQaThread = ''; qaThread.hidden = true;
       const qaInputRow = element('div', '', qaDock); qaInputRow.className = 'kg-qa-input-row';
       const qaInput = element('input', '', qaInputRow); qaInput.type = 'text'; qaInput.name = 'kg-qa-input'; qaInput.dataset.kgQaInput = ''; qaInput.setAttribute('aria-label', '向 AI 提问');
       qaInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); void handleQaSend(); } });
-      const qaSendBtn = button('kg-qa-send', '发送', qaInputRow, () => handleQaSend(), false); qaSendBtn.className = 'primary';
+      const qaSendBtn = button('kg-qa-send', '发送', qaInputRow, () => handleQaSend(), false); qaSendBtn.className = 'soft';
 
-      kgModal = { backdrop, kgTitle, kgBadge, kgScopeBadge, kgCacheBadge, zeroBtn, secAiBtn, courseAiBtn, quizAiBtn, regenBtn, abortBtn, secPickerWrap, secPicker, metaFold, metaSummary, estimateBar, banner, subDiagWrap, subDiagPre, tabButtons, fitBtn, quickPane, detailPane, quizPane, mapPane, svg, engineFoot, mdPane, mdPre, qaDock, qaTitle, qaSessionSelect, qaNewSessionBtn, qaToggleBtn, qaClearBtn, qaNoSub, qaNoAi, qaThread, qaInput, qaSendBtn };
+      kgModal = { backdrop, dialog, workspace, kgTitle, kgBadge, kgScopeBadge, kgCacheBadge, zeroBtn, secAiBtn, courseAiBtn, quizAiBtn, regenBtn, abortBtn, mapControls, secPickerWrap, secPicker, metaFold, metaSummary, estimateBar, banner, subDiagWrap, subDiagPre, tabButtons, fitBtn, quickPane, detailPane, quizPane, mapPane, svg, engineFoot, mdPane, mdPre, evidenceEmpty, evidenceSlot, qaDock, qaTitle, qaSessionSelect, qaNewSessionBtn, qaToggleBtn, qaClearBtn, qaNoSub, qaNoAi, qaThread, qaInput, qaSendBtn };
     }
+    kgViewingCourseId = courseId ? String(courseId) : (getLiveCourseId() || null);
     kgFocusSectionId = targetSectionId || null;
     kgActiveChatSessionId = null;
     kgActiveTab = initialTab || 'quick';
     const openScope = scope || (targetSectionId ? 'section' : 'course');
-    await runKnowledge({ scope: openScope, sectionId: targetSectionId, useAi: false, preferCacheOnOpen: true });
+    await runKnowledge({ courseId: kgViewingCourseId, scope: openScope, sectionId: targetSectionId, useAi: false, preferCacheOnOpen: true });
   };
   const setKgBanner = (text, tone = 'warn') => {
     if (!kgModal) return;
@@ -2647,6 +2998,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   const switchKgTab = id => {
     kgActiveTab = id;
     if (!kgModal) return;
+    kgModal.workspace.dataset.tab = id;
     for (const [k, btn] of Object.entries(kgModal.tabButtons)) btn.setAttribute('aria-selected', String(k === id));
     kgModal.quickPane.hidden = id !== 'quick';
     kgModal.detailPane.hidden = id !== 'detail';
@@ -2654,11 +3006,14 @@ export function createPanel(win, controller, version, knowledge = null) {
     kgModal.mapPane.hidden = id !== 'map';
     kgModal.mdPane.hidden = id !== 'md';
     kgModal.fitBtn.hidden = id !== 'map';
+    kgModal.mapControls.hidden = id !== 'map';
+    kgModal.secAiBtn.hidden = id === 'map';
+    kgModal.secPickerWrap.hidden = id === 'map' || getAllCourseSections().length === 0;
     if (id === 'quiz') renderQuizPane();
     if (id === 'map') void ensureKgMapRendered();
   };
   const handleKgSeek = targetSeek => {
-    const res = kg.seek(targetSeek);
+    const res = kg.seek({ ...(targetSeek || {}), expectedCourseId: kgViewingCourseId || getCurrentCourseId() });
     setKgBanner(res.message, res.ok && !res.degraded ? 'info' : 'warn');
   };
   const setKgBusy = active => {
@@ -2679,12 +3034,14 @@ export function createPanel(win, controller, version, knowledge = null) {
       return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     } catch { return ''; }
   };
-  const runKnowledge = async ({ scope, sectionId = null, useAi, forceRefresh = false, preferCacheOnOpen = false }) => {
+  const runKnowledge = async ({ courseId = kgViewingCourseId, scope, sectionId = null, useAi, forceRefresh = false, preferCacheOnOpen = false }) => {
     if (!kgModal || kgRunning) return;
+    if (courseId) kgViewingCourseId = String(courseId);
     setKgBusy(true);
     setKgBanner(useAi ? (forceRefresh ? '正在重新请求 AI 生成结构化学习卡片…' : '正在读取课程字幕并生成 AI 学习卡片…') : '正在读取课程字幕并加载速览…', 'info');
     try {
       const result = await kg.analyze({
+        courseId: kgViewingCourseId,
         scope,
         sectionId,
         useAi,
@@ -2699,6 +3056,7 @@ export function createPanel(win, controller, version, knowledge = null) {
       });
       if (!kgModal) return;
       kgLastResult = result;
+      if (result.courseData?.courseId) kgViewingCourseId = String(result.courseData.courseId);
       kgLastScope = result.tree?.scope || scope;
       kgLastUsedAi = Boolean(result.usedAi);
       if (sectionId) kgFocusSectionId = String(sectionId);
@@ -2720,26 +3078,19 @@ export function createPanel(win, controller, version, knowledge = null) {
         kgModal.kgBadge.dataset.tone = 'local';
       }
       const scopeText = result.tree?.scopeLabel || '';
-      kgModal.kgScopeBadge.textContent = scopeText ? `范围：${scopeText}` : '';
-      kgModal.kgScopeBadge.hidden = !scopeText;
-      if (result.fromCache) {
-        const tm = formatCacheClock(result.cachedAt);
-        kgModal.kgCacheBadge.textContent = `本地缓存${tm ? ` · ${tm}` : ''}（0 token）`;
-        kgModal.kgCacheBadge.hidden = false;
-      } else {
-        kgModal.kgCacheBadge.hidden = true;
-      }
+      kgModal.kgScopeBadge.textContent = result.isArchivedView ? '历史归档' : scopeText;
+      kgModal.kgScopeBadge.hidden = !result.isArchivedView && (!scopeText || kgLastScope === 'course');
+      const cacheClock = result.fromCache ? formatCacheClock(result.cachedAt) : '';
+      kgModal.kgCacheBadge.hidden = !result.fromCache;
+      kgModal.kgCacheBadge.textContent = result.fromCache ? `本地缓存${cacheClock ? ` · ${cacheClock}` : ''}` : '';
       kgModal.regenBtn.hidden = !(result.fromCache || result.usedAi);
 
       kgModal.estimateBar.replaceChildren();
       if (result.estimates?.section) element('div', `当前课节预估：${result.estimates.section.summaryText}`, kgModal.estimateBar);
       if (result.estimates?.course) element('div', `整门课程预估：${result.estimates.course.summaryText}`, kgModal.estimateBar);
       const notices = [];
-      if (result.fromCache) notices.push('已秒开本地缓存结果，未消耗 token；如需刷新请点「重新生成」。');
       if (isViewNoSubtitle) {
         notices.push('本课无字幕 · 已禁用 AI 分析、问答与出题');
-      } else if (result.tree?.fallbackReason) {
-        notices.push(result.tree.fallbackReason);
       }
       if (result.tree?.skippedSummary && !notices.includes(result.tree.skippedSummary)) notices.push(result.tree.skippedSummary);
       if (result.tree?.warnings?.length) {
@@ -2747,7 +3098,7 @@ export function createPanel(win, controller, version, knowledge = null) {
           if (!notices.includes(w)) notices.push(w);
         }
       }
-      setKgBanner(notices.join('\n'), (result.fallback || isViewNoSubtitle) ? 'warn' : 'info');
+      setKgBanner(notices.join('\n'), isViewNoSubtitle ? 'warn' : 'info');
 
       // Sync confirmed subtitle availability back to section-list "AI 导览" gate
       const statusMap = {};
@@ -2767,11 +3118,32 @@ export function createPanel(win, controller, version, knowledge = null) {
         noSubtitle: isViewNoSubtitle,
         failedSections: result.failedSections || result.tree?.failedSections || [],
       };
+      resetMarginEvidence();
       renderKnowledgeQuick(kgModal.quickPane, result.tree, handleKgSeek, switchKgTab, renderMeta);
       renderKnowledgeDetail(kgModal.detailPane, result.tree, handleKgSeek, renderMeta);
       renderQuizPane();
       renderQaDock();
       switchKgTab(kgActiveTab);
+      // Auto-preview first verified citation in right margin for immediate editorial reading flow (never seeks)
+      const firstVerifiedBtn = kgModal.quickPane.querySelector('.kg-kp-item [data-cite-status="verified"]');
+      if (firstVerifiedBtn) {
+        const hostLi = firstVerifiedBtn.closest('.kg-kp-item');
+        const firstKp = (result.tree?.courseKeyPoints || []).find(kp => kp?.citation?.verified)
+          || (result.tree?.sections || []).flatMap(s => s.keyPoints || []).find(kp => kp && (kp.citation?.verified || kp.segId || Number.isFinite(kp.seconds)));
+        const previewSecId = firstKp?.sectionId || result.tree?.activeSectionId || result.tree?.sections?.[0]?.sectionId || 'current';
+        const previewCite = firstKp ? resolveCitationForItem(firstKp, previewSecId) : null;
+        if (hostLi && previewCite?.verified) {
+          toggleInlineEvidence({
+            hostEl: hostLi,
+            triggerBtn: firstVerifiedBtn,
+            citation: previewCite,
+            sectionId: previewCite.sectionId || previewSecId,
+            segIdx: getSectionSegmentIndex(previewCite.sectionId || previewSecId),
+            onSeek: handleKgSeek,
+            autoPreview: true,
+          });
+        }
+      }
       setKgBusy(false);
       void ensureKgMapRendered();
     } catch (err) {
@@ -2781,7 +3153,14 @@ export function createPanel(win, controller, version, knowledge = null) {
     }
   };
   const taskNodes = new Map(); let candidateSignature = ''; let draftSubjectId = null;
-  const setOpen = open => { body.hidden = !open; toggle.textContent = open ? '收起' : '展开'; toggle.setAttribute('aria-expanded', String(open)); render(controller.getState()); };
+  const setOpen = open => {
+    body.hidden = !open;
+    panelNav.hidden = !open || adding;
+    shell.dataset.collapsed = String(!open);
+    toggle.textContent = open ? '收起' : '展开';
+    toggle.setAttribute('aria-expanded', String(open));
+    render(controller.getState());
+  };
   const eligible = task => task.courses.filter(course => course.selected && (task.scope === 'all' || course.required));
   const isDone = (task, id) => Boolean(task?.done.includes(id) && !task.recheck?.includes(id));
   const counts = task => { const selected = eligible(task); return { selected: selected.length, done: selected.filter(course => isDone(task, course.id)).length, skipped: selected.filter(course => task.skipped.includes(course.id)).length, deferred: task.deferred?.length || 0 }; };
@@ -2852,17 +3231,19 @@ export function createPanel(win, controller, version, knowledge = null) {
   };
   function createCourseList(parent, taskId = null) {
     const scopeId = taskId || 'draft';
-    const modeLabel = element('label', '学习范围', parent); const mode = element('select', '', modeLabel); mode.name = `course-mode-${scopeId}`; mode.title = '切换范围将重设当前勾选'; editors.add(mode);
+    const toolbar = element('div', '', parent); toolbar.className = 'course-toolbar';
+    const mode = element('select', '', toolbar); mode.name = `course-mode-${scopeId}`; mode.setAttribute('aria-label', '学习范围'); mode.title = '切换范围将重设当前勾选'; editors.add(mode);
     for (const [value, text] of [['all-pending', '全部待学'], ['specific', '仅学指定课程']]) { const option = element('option', text, mode); option.value = value; }
     mode.addEventListener('change', async () => {
       if (mode.disabled) return; busy.add(mode); mode.disabled = true;
       try { await controller.setTaskMode(taskId, mode.value); } catch { showUiError('学习范围未保存，请重试。'); }
       finally { busy.delete(mode); render(controller.getState()); }
     });
-    const filter = element('input', '', parent); filter.type = 'search'; filter.className = 'filter-input'; filter.name = `course-filter-${scopeId}`; filter.setAttribute('aria-label', '筛选课程名称'); filter.placeholder = '筛选课程名称';
+    const filter = element('input', '', toolbar); filter.type = 'search'; filter.className = 'filter-input'; filter.name = `course-filter-${scopeId}`; filter.setAttribute('aria-label', '筛选课程名称'); filter.placeholder = '筛选课程名称';
     filter.addEventListener('input', () => render(controller.getState()));
-    const selection = element('p', '', parent); selection.className = 'muted';
-    const controls = element('div', '', parent); controls.className = 'buttons';
+    const batchRow = element('div', '', parent); batchRow.className = 'course-batch-row';
+    const selection = element('p', '', batchRow); selection.className = 'muted';
+    const controls = element('div', '', batchRow); controls.className = 'buttons';
     const selectionNotice = element('small', '', parent); selectionNotice.className = 'muted'; selectionNotice.dataset.selectionNotice = ''; selectionNotice.setAttribute('role', 'status'); selectionNotice.hidden = true;
     const runBatchSelect = async modeName => {
       const before = controller.getState();
@@ -2914,8 +3295,10 @@ export function createPanel(win, controller, version, knowledge = null) {
           catch { showUiError('勾选未能保存，请重试。'); }
           finally { busy.delete(input); render(controller.getState()); }
         });
-        const retry = item ? button(`retry-${item.id}-${course.id}`, '重试', label, () => controller.retry(item.id, course.id, 'panel-retry')) : null;
-        row = { label, input, caption, meta, section, retry, time, playback }; view.nodes.set(course.id, row);
+        const rightBox = element('span', '', label); rightBox.className = 'course-actions-right';
+        const retry = item ? button(`retry-${item.id}-${course.id}`, '重试', rightBox, () => controller.retry(item.id, course.id, 'panel-retry')) : null;
+        const guideBadge = item ? createCourseGuideBadge(rightBox) : null;
+        row = { label, input, caption, meta, section, retry, guideBadge, time, playback }; view.nodes.set(course.id, row);
       }
       const recheck = item?.recheck?.includes(course.id);
       const current = item && currentTask(item) && latest.currentCourseId === course.id && !isDone(item, course.id);
@@ -2933,6 +3316,10 @@ export function createPanel(win, controller, version, knowledge = null) {
       row.input.disabled = latest.unavailable || ['running', 'preparing', 'waiting'].includes(latest.status) || Boolean(item?.scope === 'required' && !course.required);
       row.input.dataset.legacyDisabled = String(Boolean(item?.scope === 'required' && !course.required));
       if (row.retry) row.retry.hidden = !skipped && !deferred;
+      if (row.guideBadge) {
+        const liveCid = getLiveCourseId();
+        updateCourseGuideBadge(row.guideBadge, course.id, { isLive: Boolean((liveCid && String(liveCid) === String(course.id)) || current) });
+      }
       const container = done && !skipped && !deferred ? view.completeList : view.pending;
       if (row.label.parentNode !== container) container.append(row.label);
       if (done && !skipped && !deferred) completedCount += 1;
@@ -2984,19 +3371,22 @@ export function createPanel(win, controller, version, knowledge = null) {
           try { await moveDisplayedTask(id, insertion - Number(from < insertion)); }
           catch { showUiError('顺序未保存，请查看当前提示后重试。'); }
         });
-        const priority = element('p', '', article); priority.className = 'task-priority muted';
         const metaRow = element('div', '', article); metaRow.className = 'task-meta';
         const summary = element('p', '', metaRow); summary.dataset.taskSummary = item.id;
-        const detailButton = button(`detail-${item.id}`, '详情 ▾', metaRow, () => { detail.hidden = !detail.hidden; detailButton.textContent = detail.hidden ? '详情 ▾' : '收起 ▴'; detailButton.setAttribute('aria-expanded', String(!detail.hidden)); }, false); detailButton.className = 'ghost detail-toggle'; detailButton.setAttribute('aria-expanded', 'false');
+        const detailButton = button(`detail-${item.id}`, '选课 ▾', metaRow, () => { detail.hidden = !detail.hidden; detailButton.textContent = detail.hidden ? '选课 ▾' : '收起 ▴'; detailButton.setAttribute('aria-expanded', String(!detail.hidden)); }, false); detailButton.className = 'ghost detail-toggle'; detailButton.setAttribute('aria-expanded', 'false');
         const completion = element('progress', '', article); completion.dataset.taskProgress = item.id;
         const current = element('div', '', article); current.className = 'task-current';
-        const currentName = element('div', '', current); currentName.className = 'current-name';
-        const currentSection = element('small', '', current); currentSection.className = 'one-line';
-        const currentTime = element('small', '', current); currentTime.className = 'playback-time';
+        const currentRow = element('div', '', current); currentRow.className = 'task-current-row';
+        const currentMain = element('div', '', currentRow); currentMain.className = 'task-current-main';
+        const currentName = element('div', '', currentMain); currentName.className = 'current-name';
+        const currentSection = element('small', '', currentMain); currentSection.className = 'one-line';
+        const currentTime = element('small', '', currentMain); currentTime.className = 'playback-time';
+        const currentGuide = createCourseGuideBadge(currentRow);
         const detail = element('div', '', article); detail.dataset.taskDetail = item.id; detail.hidden = true;
         const legacy = element('p', '旧任务仅执行必修课程和课节；需要包含选修可移出后重新添加专区。', detail); legacy.className = 'muted';
         const courses = createCourseList(detail, item.id); const actions = element('div', '', detail); actions.className = 'buttons detail-actions';
         const refresh = button(`refresh-${item.id}`, '刷新课程', actions, () => controller.refreshTask(item.id));
+        refresh.className = 'ghost';
         const remove = button(`remove-${item.id}`, '移出队列', actions, async () => {
           if (pendingRemoveId !== item.id) {
             clearRemoveConfirm();
@@ -3008,7 +3398,7 @@ export function createPanel(win, controller, version, knowledge = null) {
           await controller.removeTask(item.id);
         });
         remove.className = 'danger';
-        view = { article, title, sorting, priority, summary, completion, current, currentName, currentSection, currentTime, detail, legacy, courses, refresh, remove, handle, up, down }; taskNodes.set(item.id, view);
+        view = { article, title, sorting, summary, completion, current, currentName, currentSection, currentTime, currentGuide, detail, legacy, courses, refresh, remove, handle, up, down }; taskNodes.set(item.id, view);
       }
       const subjectTitle = item.subject?.title || item.target;
       view.title.textContent = subjectTitle; view.title.title = subjectTitle;
@@ -3027,17 +3417,23 @@ export function createPanel(win, controller, version, knowledge = null) {
       const total = counts(item);
       const issues = [['待处理', total.deferred], ['跳过', item.skipped.length], ['待复查', item.recheck?.length || 0]].filter(([, count]) => count).map(([name, count]) => `${name} ${count}`);
       view.article.dataset.state = current ? 'active' : completed ? 'completed' : issues.length ? 'attention' : 'pending';
-      view.priority.textContent = `优先级 ${priorityIndex + 1}`; view.priority.hidden = completed || sortable.length < 2;
+      const prioPrefix = !completed && sortable.length >= 2 ? `优先级 ${priorityIndex + 1} · ` : '';
       if (!item.subject) view.summary.textContent = '尚未读取专区，请移出后重新添加';
-      else if (!total.selected) view.summary.textContent = '尚未选择课程';
+      else if (!total.selected) view.summary.textContent = `${prioPrefix}尚未选择课程`;
       else if (completed) view.summary.textContent = `已完成 ${total.selected} 门`;
-      else if (current) view.summary.textContent = `${executionLabel(item)} · 完成 ${total.done}/${total.selected} 门${issues.length ? ` · ${issues.join(' · ')}` : ''}`;
-      else if (issues.length) view.summary.textContent = `完成 ${total.done}/${total.selected} 门 · ${issues.join(' · ')}`;
-      else view.summary.textContent = `待学习 · 完成 ${total.done}/${total.selected} 门`;
+      else if (current) view.summary.textContent = `${prioPrefix}${executionLabel(item)} · 完成 ${total.done}/${total.selected} 门${issues.length ? ` · ${issues.join(' · ')}` : ''}`;
+      else if (issues.length) view.summary.textContent = `${prioPrefix}完成 ${total.done}/${total.selected} 门 · ${issues.join(' · ')}`;
+      else view.summary.textContent = `${prioPrefix}待学习 · 完成 ${total.done}/${total.selected} 门`;
       view.completion.max = total.selected || 1; view.completion.value = total.done; view.completion.hidden = !total.selected; view.completion.setAttribute('aria-label', `专区已完成 ${total.done} / ${total.selected} 门`);
       view.currentName.textContent = current ? item.courses.find(course => course.id === state.currentCourseId)?.title || '正在确认课程' : ''; view.currentName.title = view.currentName.textContent;
       view.currentSection.textContent = current && state.currentSectionTitle ? `课节 · ${state.currentSectionTitle}` : ''; view.currentSection.title = state.currentSectionTitle || ''; view.currentSection.hidden = !view.currentSection.textContent;
       view.currentTime.textContent = current ? playbackText(playbackFor(item, state.currentCourseId)) : ''; view.currentTime.hidden = !view.currentTime.textContent;
+      if (current && state.currentCourseId) {
+        view.currentGuide.wrap.hidden = false;
+        updateCourseGuideBadge(view.currentGuide, state.currentCourseId, { isLive: true });
+      } else {
+        view.currentGuide.wrap.hidden = true;
+      }
       view.legacy.hidden = item.scope !== 'required'; view.refresh.dataset.legacyDisabled = String(!item.subject); updateCourses(view.courses, item.courses, item);
       const activeRow = view.courses.nodes.get(state.currentCourseId)?.label; const folded = activeRow?.closest('details[data-completed]');
       const rowVisible = !view.detail.hidden && activeRow && !activeRow.hidden && (!folded || folded.open);
@@ -3065,8 +3461,9 @@ export function createPanel(win, controller, version, knowledge = null) {
     if (draftSubjectId !== (state.draft?.subject.id || null)) { draftCourses.selectionNotice.textContent = ''; draftCourses.selectionNotice.hidden = true; }
     draftSubjectId = state.draft?.subject.id || null;
     queueView.hidden = adding; addView.hidden = !adding; searchBox.hidden = Boolean(state.draft); draftBox.hidden = !state.draft;
-    quickBar.hidden = adding;
-    settingsBox.hidden = adding;
+    panelNav.hidden = body.hidden || adding;
+    shell.dataset.collapsed = String(body.hidden);
+    if (adding && panelTab !== 'queue') setPanelTab('queue');
     empty.hidden = state.tasks.length > 0;
     for (const [name, field] of Object.entries(fields)) if (!dirty.has(name) && root.activeElement !== field) field.value = state.window[name];
     updateTasks(state);
@@ -3079,7 +3476,8 @@ export function createPanel(win, controller, version, knowledge = null) {
     resumeOnReload.disabled ||= !automatic.checked;
     autoHint.hidden = !automatic.checked;
     runningEditHint.hidden = !running;
-    settingsSummary.textContent = `⚙ 设置 · ${state.window.start}–${state.window.end}${automatic.checked ? ' · 自动' : ''}${mute.checked ? ' · 已静音' : ''}`;
+    settingsSummary.textContent = `${state.window.start}–${state.window.end}${automatic.checked ? ' · 自动' : ''}${mute.checked ? ' · 已静音' : ''}`;
+    shell.dataset.status = state.problem || state.phase === 'retrying' || state.phase === 'offline' ? 'attention' : running ? 'running' : 'idle';
     for (const control of problemActions.querySelectorAll('button')) if (control !== leaveLearningButton) control.disabled ||= adding;
     const showLeave = !running && !adding && Boolean(state.onOwnedLearningPage);
     if (showLeave) {
@@ -3100,21 +3498,67 @@ export function createPanel(win, controller, version, knowledge = null) {
     addButton.className = state.tasks.length === 0 ? 'primary' : '';
     addButton.title = running ? '暂停后可添加专区' : '';
     runButton.textContent = running ? '暂停' : state.status === 'complete' ? '已完成' : hasStarted ? '继续' : '开始';
-    runButton.className = !running && state.status !== 'complete' ? 'primary' : '';
+    const runIsPrimary = !running && state.status !== 'complete' && !cannotStart;
+    runButton.className = runIsPrimary ? 'primary' : '';
     runButton.disabled = starting || (!running && cannotStart); toggle.disabled = false;
+    toggle.className = body.hidden && !runIsPrimary ? 'primary' : 'ghost';
     playGesture.hidden = !state.playGesture;
     playGesture.disabled = !state.playGesture;
     if (kgModal) syncSubtitleControls();
+    if (panelTab === 'guides') renderGuidesPane();
+    scheduleSilentCourseCapture(state);
     for (const control of busy) control.disabled = true;
   }
+  const scheduleSilentCourseCapture = state => {
+    if (typeof kg.captureCurrentCourse !== 'function') return;
+    const liveCid = getLiveCourseId();
+    if (!liveCid) return;
+    const doneKey = (state?.tasks || []).map(t => `${t.id}:${(t.done || []).join(',')}`).join('|');
+    const justCompleted = Boolean(lastSeenDoneKey && doneKey !== lastSeenDoneKey && (state?.tasks || []).some(t => (t.done || []).includes(liveCid)));
+    lastSeenDoneKey = doneKey;
+    const activePlay = Boolean(state?.currentPlayback && String(state.currentPlayback.courseId) === String(liveCid));
+    if (!activePlay && !justCompleted) return;
+    if (silentCaptureTimer !== null) win.clearTimeout(silentCaptureTimer);
+    silentCaptureTimer = win.setTimeout(() => {
+      silentCaptureTimer = null;
+      void kg.captureCurrentCourse({ courseId: liveCid, triggerAutoAi: justCompleted });
+    }, 1200);
+  };
   const sectionGuideEntries = mountSectionGuideButtons({
     win,
     pageWin: kg.getPageWin?.() || win,
     httpGet: kg.httpGetSubtitle || null,
-    onOpenSection: ({ sectionId }) => openKnowledgeModal({ targetSectionId: sectionId, scope: 'section', initialTab: 'quick' }),
+    onOpenSection: ({ sectionId, courseId }) => openKnowledgeModal({ courseId: courseId || getLiveCourseId(), targetSectionId: sectionId, scope: 'section', initialTab: 'quick' }),
   });
+  const subjectGuideEntries = mountSubjectCourseGuideBadges({
+    win,
+    getCourseSummary: cid => kg.getCourseArchiveSummary?.(cid) || null,
+    onOpenCourse: ({ courseId }) => openKnowledgeModal({ courseId, scope: 'course', initialTab: 'quick' }),
+  });
+  const unsubscribeArchive = typeof kg.onArchiveChange === 'function'
+    ? kg.onArchiveChange(() => {
+      subjectGuideEntries.refresh();
+      renderGuidesPane();
+      render(controller.getState());
+    })
+    : () => {};
   const unsubscribe = controller.subscribe(render);
-  const panel = { open() { setOpen(true); }, destroy() { unsubscribeAiSettings(); kg.abortFetchModels?.(); kg.abortTestConnection?.(); sectionGuideEntries.destroy(); closeKnowledgeModal(); clearTimers(); unsubscribe(); host.remove(); } };
+  const panel = {
+    open() { setOpen(true); },
+    destroy() {
+      if (silentCaptureTimer !== null) { win.clearTimeout(silentCaptureTimer); silentCaptureTimer = null; }
+      unsubscribeArchive();
+      unsubscribeAiSettings();
+      kg.abortFetchModels?.();
+      kg.abortTestConnection?.();
+      sectionGuideEntries.destroy();
+      subjectGuideEntries.destroy();
+      closeKnowledgeModal();
+      clearTimers();
+      unsubscribe();
+      host.remove();
+    },
+  };
   host.wdPanel = panel; document.documentElement.append(host); render(controller.getState());
   return panel;
 }

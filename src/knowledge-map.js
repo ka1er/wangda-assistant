@@ -87,147 +87,299 @@ function wdKmapRenderFallbackSvg(svg, markdown, onSeek) {
   const tree = parseMarkdownOutline(markdown);
   const collapsed = new Set();
   let scale = 1;
-  let panX = 24;
-  let panY = 24;
+  let panX = 28;
+  let panY = 28;
   let dragging = false;
   let startX = 0;
   let startY = 0;
-  const colors = ['#176ac2', '#1c7ed6', '#2b8a3e', '#5f3dc4', '#c92a2a'];
+
+  const charPx = (ch, fontSize) => (/[\u2e80-\uffff]/u.test(ch) ? fontSize * 1.02 : fontSize * 0.62);
+  const textPx = (str, fontSize) => {
+    let w = 0;
+    for (const ch of str) w += charPx(ch, fontSize);
+    return w;
+  };
+  const noLineStartRe = /^[\s·>→、，。：；）\]》\-—]+/u;
+  const wrapLabelLines = (str, maxWidthPx, fontSize) => {
+    const cleanJoin = (firstRaw, secondRaw) => {
+      let first = firstRaw.trim();
+      let second = secondRaw.trim();
+      const lead = noLineStartRe.exec(second);
+      if (lead) {
+        const sep = lead[0].trim();
+        second = second.slice(lead[0].length).trim();
+        if (sep && sep !== '·') first = `${first} ${sep}`.trim();
+        else if (sep === '·') first = `${first} ·`.trim();
+      }
+      return second ? [first, second] : [first];
+    };
+    const greedy = limit => {
+      const out = [];
+      let cur = '';
+      let width = 0;
+      const chars = [...str];
+      for (let i = 0; i < chars.length; i += 1) {
+        const ch = chars[i];
+        const w = charPx(ch, fontSize);
+        if (cur && width + w > limit) {
+          // Never leave separator/punctuation at the start of the next line
+          if (noLineStartRe.test(ch)) {
+            cur += ch;
+            width += w;
+            continue;
+          }
+          out.push(cur.trim());
+          cur = ch.trim() ? ch : '';
+          width = cur ? w : 0;
+        } else {
+          cur += ch;
+          width += w;
+        }
+      }
+      if (cur.trim()) out.push(cur.trim());
+      return out.length ? out : [str];
+    };
+    const lines = greedy(maxWidthPx);
+    // Avoid 1-3 char Chinese orphan on the final line by balancing two-line wraps cleanly
+    if (lines.length === 2) {
+      const total = textPx(str, fontSize);
+      const shouldBalance = textPx(lines[1], fontSize) < maxWidthPx * 0.42 || noLineStartRe.test(lines[1]);
+      if (shouldBalance) {
+        const half = total * 0.52;
+        const chars = [...str];
+        let bestIdx = -1;
+        let bestScore = Infinity;
+        let acc = 0;
+        for (let i = 0; i < chars.length - 1; i += 1) {
+          acc += charPx(chars[i], fontSize);
+          const nextCh = chars[i + 1];
+          // Do not split right before punctuation/separators (keeps them on line 1)
+          if (noLineStartRe.test(nextCh) && !/\s/u.test(nextCh)) continue;
+          const dist = Math.abs(acc - half);
+          const isBreak = /[\s·、，：:>→\-—]/u.test(chars[i]);
+          const score = dist - (isBreak ? fontSize * 2.5 : 0);
+          if (acc <= maxWidthPx && total - acc <= maxWidthPx && score < bestScore) {
+            bestScore = score;
+            bestIdx = i + 1;
+          }
+        }
+        if (bestIdx > 1 && bestIdx < chars.length - 1) {
+          const balanced = cleanJoin(chars.slice(0, bestIdx).join(''), chars.slice(bestIdx).join(''));
+          if (balanced.length === 2 && textPx(balanced[0], fontSize) <= maxWidthPx + fontSize * 1.5 && textPx(balanced[1], fontSize) <= maxWidthPx + fontSize * 1.5) {
+            return balanced;
+          }
+        }
+      }
+    }
+    return lines.length === 2 ? cleanJoin(lines[0], lines[1]) : lines;
+  };
+
+  const measureNode = (node, level, idPath) => {
+    const rawLabel = String(node.label || '').replace(/(?:\u2026|\.{2,})\s*$/u, '').trim() || node.label || '';
+    const fontSize = level === 0 ? 13.5 : 12.5;
+    const maxTextPx = level === 0 ? 236 : (level === 1 ? 256 : 284);
+    const labelLines = wrapLabelLines(rawLabel, maxTextPx, fontSize);
+    const maxLinePx = Math.max(...labelLines.map(line => [...line].reduce((sum, ch) => sum + charPx(ch, fontSize), 0)), 56);
+    const hasTime = Boolean(node.seek && node.timeText);
+    const timeBadgeWidth = hasTime ? Math.max(46, node.timeText.length * 7.6 + 10) : 0;
+    const padX = 12;
+    const timeGap = hasTime ? 14 : 0;
+    const boxWidth = Math.ceil(padX * 2 + maxLinePx + timeGap + timeBadgeWidth);
+    const lineHeight = level === 0 ? 19 : 18;
+    const boxHeight = Math.max(30, labelLines.length * lineHeight + 14);
+    const isCollapsed = collapsed.has(idPath);
+    const kids = isCollapsed ? [] : (node.children || []);
+    const measuredKids = kids.map((child, idx) => measureNode(child, level + 1, `${idPath}.${idx}`));
+    return {
+      node,
+      level,
+      idPath,
+      isCollapsed,
+      labelLines,
+      fontSize,
+      lineHeight,
+      boxWidth,
+      boxHeight,
+      hasTime,
+      timeBadgeWidth,
+      hasChildren: Boolean(node.children?.length),
+      children: measuredKids,
+    };
+  };
 
   const draw = () => {
     svg.replaceChildren();
     const viewport = createSvg('g', { transform: `translate(${panX},${panY}) scale(${scale})` });
     svg.append(viewport);
-    const colWidths = [210, 250, 250, 290, 280];
-    const rowHeight = 46;
-    let nextY = 0;
 
-    const layout = (node, level, idPath) => {
-      const isCollapsed = collapsed.has(idPath);
-      const kids = isCollapsed ? [] : node.children;
-      const x = colWidths.slice(0, level).reduce((a, b) => a + b, 0);
-      let y;
-      const childCoords = [];
-      if (!kids.length) {
-        y = nextY * rowHeight + 20;
-        nextY += 1;
-      } else {
-        for (let i = 0; i < kids.length; i += 1) {
-          childCoords.push(layout(kids[i], level + 1, `${idPath}.${i}`));
-        }
-        y = (childCoords[0].y + childCoords.at(-1).y) / 2;
+    const measuredRoot = measureNode(tree, 0, '0');
+    const colMaxWidth = [];
+    const colLeafBoxMax = [];
+    const collectColWidths = m => {
+      const toggleExtra = m.hasChildren ? 18 : 0;
+      colMaxWidth[m.level] = Math.max(colMaxWidth[m.level] || 0, m.boxWidth + toggleExtra);
+      if (!m.hasChildren) colLeafBoxMax[m.level] = Math.max(colLeafBoxMax[m.level] || 0, m.boxWidth);
+      for (const child of m.children) collectColWidths(child);
+    };
+    collectColWidths(measuredRoot);
+    // Align leaf node boxes cleanly in the same depth column so right edges & timestamps line up
+    const normalizeLeafWidths = m => {
+      if (!m.hasChildren && colLeafBoxMax[m.level] && m.level >= 2) {
+        m.boxWidth = colLeafBoxMax[m.level];
       }
-      const color = colors[Math.min(level, colors.length - 1)];
-      for (const child of childCoords) {
-        const midX = x + (colWidths[level] || 220) - 24;
+      for (const child of m.children) normalizeLeafWidths(child);
+    };
+    normalizeLeafWidths(measuredRoot);
+
+    const colGap = 52;
+    const colX = [];
+    let accX = 0;
+    for (let i = 0; i < colMaxWidth.length; i += 1) {
+      colX[i] = accX;
+      accX += colMaxWidth[i] + colGap;
+    }
+
+    const rowGap = 12;
+    let cursorY = 18;
+
+    const place = m => {
+      m.x = colX[m.level] || 0;
+      if (!m.children.length) {
+        m.y = cursorY + m.boxHeight / 2;
+        cursorY += m.boxHeight + rowGap;
+      } else {
+        m.children.forEach((child, idx) => {
+          place(child);
+          if (idx < m.children.length - 1) {
+            // Distinct breathing gap between section branches (level 0 -> 1) and topic groups (level 1 -> 2)
+            if (m.level === 0) cursorY += 26;
+            else if (m.level === 1) cursorY += 10;
+          }
+        });
+        const firstY = m.children[0].y;
+        const lastY = m.children.at(-1).y;
+        m.y = (firstY + lastY) / 2;
+      }
+      return m;
+    };
+    place(measuredRoot);
+
+    const renderNode = m => {
+      const startEdgeX = m.x + m.boxWidth + (m.hasChildren ? 16 : 2);
+      for (const child of m.children) {
+        const endEdgeX = child.x - 2;
+        const ctrlOffset = Math.max(24, (endEdgeX - startEdgeX) * 0.5);
         const path = createSvg('path', {
-          d: `M ${x + 150} ${y} C ${midX} ${y}, ${midX} ${child.y}, ${child.x} ${child.y}`,
+          d: `M ${startEdgeX} ${m.y} C ${startEdgeX + ctrlOffset} ${m.y}, ${endEdgeX - ctrlOffset} ${child.y}, ${endEdgeX} ${child.y}`,
           fill: 'none',
-          stroke: color,
-          'stroke-opacity': '0.45',
-          'stroke-width': '1.6',
+          stroke: 'var(--map-edge, #B8AEA0)',
+          'stroke-width': '1.4',
         });
         viewport.append(path);
+        renderNode(child);
       }
-      const group = createSvg('g', { class: 'wd-fallback-node', 'data-node-id': idPath, transform: `translate(${x},${y})` });
-      const rawLabel = String(node.label || '').replace(/(?:\u2026|\.{2,})\s*$/u, '').trim() || node.label || '';
-      const wrapLabelLines = (str, maxUnits = 20) => {
-        const lines = [];
-        let cur = '';
-        let units = 0;
-        for (const ch of str) {
-          const w = /[\u2e80-\uffff]/u.test(ch) ? 1 : 0.6;
-          if (cur && units + w > maxUnits) {
-            lines.push(cur);
-            cur = ch;
-            units = w;
-          } else {
-            cur += ch;
-            units += w;
-          }
-        }
-        if (cur) lines.push(cur);
-        return lines.length ? lines : [str];
-      };
-      const labelLines = wrapLabelLines(rawLabel, 20);
-      const maxLineUnits = Math.max(...labelLines.map(line => [...line].reduce((s, ch) => s + (/[\u2e80-\uffff]/u.test(ch) ? 12 : 7), 0)));
-      const boxWidth = Math.min(268, Math.max(96, Math.ceil(maxLineUnits) + (node.timeText ? 54 : 20)));
-      const lineHeight = 15;
-      const boxHeight = Math.max(24, labelLines.length * lineHeight + 10);
+
+      const group = createSvg('g', {
+        class: 'wd-fallback-node',
+        'data-node-id': m.idPath,
+        transform: `translate(${m.x},${m.y})`,
+      });
+      const isRoot = m.level === 0;
+      const isBranch = m.level === 1;
       const rect = createSvg('rect', {
         x: 0,
-        y: -Math.round(boxHeight / 2),
-        width: boxWidth,
-        height: boxHeight,
-        rx: 5,
-        fill: level === 0 ? '#176ac2' : '#f4f9ff',
-        stroke: color,
-        'stroke-width': level === 0 ? '0' : '1',
+        y: -Math.round(m.boxHeight / 2),
+        width: m.boxWidth,
+        height: m.boxHeight,
+        rx: 4,
+        fill: isRoot
+          ? 'var(--map-root-bg, #1E3A5F)'
+          : isBranch
+            ? 'var(--map-branch-bg, #F2EFE8)'
+            : 'var(--map-node-bg, #FAF8F4)',
+        stroke: isRoot
+          ? 'var(--map-root-bg, #1E3A5F)'
+          : isBranch
+            ? 'var(--map-branch-border, #B8AEA0)'
+            : 'var(--map-node-border, #D5CEC2)',
+        'stroke-width': isRoot ? '0' : '1',
       });
+
+      const firstLineY = m.labelLines.length === 1
+        ? 4.5
+        : -Math.round(((m.labelLines.length - 1) * m.lineHeight) / 2) + 4.5;
       const text = createSvg('text', {
-        x: 8,
-        y: labelLines.length === 1 ? 4 : -Math.round(((labelLines.length - 1) * lineHeight) / 2) + 4,
-        fill: level === 0 ? '#ffffff' : '#17344d',
-        'font-size': level === 0 ? '13' : '12',
-        'font-family': 'system-ui,"Microsoft YaHei",sans-serif',
+        x: 12,
+        y: firstLineY,
+        fill: isRoot ? 'var(--map-root-text, #FAF8F4)' : 'var(--map-text, #1C1B19)',
+        'font-size': String(m.fontSize),
+        'font-weight': isRoot ? '600' : (isBranch ? '600' : '400'),
+        'font-family': isRoot
+          ? '"Songti SC","Noto Serif SC","STSong",Georgia,serif'
+          : '-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif',
       });
-      if (labelLines.length === 1) {
-        text.textContent = labelLines[0];
+      if (m.labelLines.length === 1) {
+        text.textContent = m.labelLines[0];
       } else {
-        labelLines.forEach((line, idx) => {
-          const tspan = createSvg('tspan', { x: 8, dy: idx === 0 ? 0 : lineHeight });
+        m.labelLines.forEach((line, idx) => {
+          const tspan = createSvg('tspan', { x: 12, dy: idx === 0 ? 0 : m.lineHeight });
           tspan.textContent = line;
           text.append(tspan);
         });
       }
       group.append(rect, text);
 
-      if (node.seek && node.timeText) {
-        const link = createSvg('a', { href: `#wd-seek-${encodeURIComponent(node.seek.sectionId)}-${node.seek.seconds}`, 'data-seek-time': node.timeText });
+      if (m.hasTime) {
+        const link = createSvg('a', {
+          href: `#wd-seek-${encodeURIComponent(m.node.seek.sectionId)}-${m.node.seek.seconds}`,
+          'data-seek-time': m.node.timeText,
+        });
         const badge = createSvg('text', {
-          x: boxWidth - 42,
+          x: m.boxWidth - 12,
           y: 4,
-          fill: '#176ac2',
-          'font-size': '11',
+          'text-anchor': 'end',
+          fill: 'var(--map-link, #1E3A5F)',
+          'font-size': '11.5',
           'font-weight': '600',
+          'font-family': 'ui-monospace,SFMono-Regular,Menlo,monospace',
           style: 'cursor:pointer;text-decoration:underline;',
         });
-        badge.textContent = node.timeText;
+        badge.textContent = m.node.timeText;
         link.append(badge);
         link.addEventListener('click', ev => {
           ev.preventDefault();
           ev.stopPropagation();
-          onSeek?.(node.seek);
+          onSeek?.(m.node.seek);
         });
         group.append(link);
       }
 
-      if (node.children.length) {
+      if (m.hasChildren) {
         const toggle = createSvg('circle', {
-          cx: boxWidth + 7,
+          cx: m.boxWidth + 9,
           cy: 0,
-          r: 6,
-          fill: isCollapsed ? color : '#ffffff',
-          stroke: color,
-          'stroke-width': '1.5',
+          r: 5.5,
+          fill: m.isCollapsed ? 'var(--map-link, #1E3A5F)' : 'var(--map-node-bg, #FAF8F4)',
+          stroke: 'var(--map-link, #1E3A5F)',
+          'stroke-width': '1.4',
           style: 'cursor:pointer;',
-          'data-toggle-node': idPath,
+          'data-toggle-node': m.idPath,
         });
         toggle.addEventListener('click', ev => {
           ev.stopPropagation();
-          if (collapsed.has(idPath)) collapsed.delete(idPath);
-          else collapsed.add(idPath);
+          if (collapsed.has(m.idPath)) collapsed.delete(m.idPath);
+          else collapsed.add(m.idPath);
           draw();
         });
         group.append(toggle);
       }
       viewport.append(group);
-      return { x, y };
     };
+    renderNode(measuredRoot);
 
-    layout(tree, 0, '0');
-    const totalHeight = Math.max(320, nextY * rowHeight + 60);
-    svg.setAttribute('viewBox', `0 0 1080 ${totalHeight}`);
+    const totalWidth = Math.max(820, accX + 24);
+    const totalHeight = Math.max(360, cursorY + 40);
+    svg.setAttribute('viewBox', `0 0 ${totalWidth} ${totalHeight}`);
   };
 
   const onWheel = ev => {
@@ -252,7 +404,9 @@ function wdKmapRenderFallbackSvg(svg, markdown, onSeek) {
   draw();
   return {
     engine: 'fallback-svg',
-    fit() { scale = 1; panX = 24; panY = 24; draw(); },
+    fit() { scale = 1; panX = 28; panY = 28; draw(); },
+    zoomIn() { scale = Math.min(2.2, Number((scale * 1.15).toFixed(2))); draw(); },
+    zoomOut() { scale = Math.max(0.45, Number((scale / 1.15).toFixed(2))); draw(); },
     destroy() {
       svg.removeEventListener('wheel', onWheel);
       svg.removeEventListener('mousedown', onPointerDown);
@@ -264,7 +418,7 @@ function wdKmapRenderFallbackSvg(svg, markdown, onSeek) {
 }
 
 export async function renderKnowledgeMindmap({ svg, markdown, onSeek, importer, skipCdn = false } = {}) {
-  if (!svg) return { engine: 'none', fit() {}, destroy() {} };
+  if (!svg) return { engine: 'none', fit() {}, zoomIn() {}, zoomOut() {}, destroy() {} };
   const handleLinkClick = ev => {
     const anchor = ev.target?.closest?.('a[href^="#wd-seek-"]');
     if (!anchor) return;
@@ -288,6 +442,8 @@ export async function renderKnowledgeMindmap({ svg, markdown, onSeek, importer, 
           engine: 'markmap',
           source: engine.source,
           fit() { try { mm?.fit?.(); } catch { /* ignore */ } },
+          zoomIn() { try { mm?.rescale?.(1.15); } catch { /* ignore */ } },
+          zoomOut() { try { mm?.rescale?.(1 / 1.15); } catch { /* ignore */ } },
           destroy() {
             svg.removeEventListener('click', handleLinkClick);
             try { mm?.destroy?.(); } catch { /* ignore */ }

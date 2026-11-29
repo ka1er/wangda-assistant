@@ -62,7 +62,7 @@ function createPanelHarness({ gmRequest = null, fetchFn = null, gmStorage = unde
   const panel = createPanel(win, controller, '0.1.0-beta.22', kg);
   panel.open();
   const root = win.document.getElementById('wangda-assistant').shadowRoot;
-  root.querySelector('[data-settings]').open = true;
+  root.querySelector('[data-action="panel-tab-ai"]').click();
   const flush = async (ticks = 40) => {
     for (let i = 0; i < ticks; i += 1) await Promise.resolve();
   };
@@ -562,7 +562,7 @@ test('旧手填模型名平滑回显并可直接测试连接，无需强制重�
     const p2 = createPanel(win, { getState: () => ({ status: 'paused', message: '', unavailable: false, window: { start: '09:00', end: '24:00' }, tasks: [], activeTaskId: null, currentCourseId: null, currentSectionTitle: '', candidates: [], draft: null, problem: null }), subscribe: () => () => {}, diagnose: () => ({}) }, '0.1.0-beta.22', h.kg);
     p2.open();
     const r2 = win.document.getElementById('wangda-assistant').shadowRoot;
-    r2.querySelector('[data-settings]').open = true;
+    r2.querySelector('[data-action="panel-tab-ai"]').click();
     assert.equal(r2.querySelector('[name="ai-model"]').value, 'my-old-custom-model-2025');
     r2.querySelector('[data-action="ai-test-connection"]').click();
     await flush(40);

@@ -1,4 +1,4 @@
-import { WD_CACHE_SCHEMA_VERSION, WD_CACHE_STORAGE_KEYS, WD_CACHE_LRU_DEFAULTS, WD_GM_STORAGE_KEYS, WD_LEGACY_STORAGE_KEYS, bindWindowGmStorage, ensureStorageMigrated, getStorageStatus, migrateLegacyStorage, readMigrationReceipt, readStoredAiConfig, writeStoredAiConfig, readStoredAiApiKey, writeStoredAiApiKey, getLruCacheEntry, setLruCacheEntry, clearLruCache } from './knowledge-storage.js';
+import { WD_CACHE_SCHEMA_VERSION, WD_CACHE_STORAGE_KEYS, WD_CACHE_LRU_DEFAULTS, WD_GM_STORAGE_KEYS, WD_LEGACY_STORAGE_KEYS, bindWindowGmStorage, ensureStorageMigrated, getStorageStatus, migrateLegacyStorage, readMigrationReceipt, readStoredAiConfig, writeStoredAiConfig, readStoredAiApiKey, writeStoredAiApiKey, getLruCacheEntry, setLruCacheEntry, clearLruCache, saveCourseGuideArchive, loadCourseGuideArchive, getCourseGuideSummary, listArchivedCourseGuides } from './knowledge-storage.js';
 import { cleanAndSegmentCues, formatTimestamp, parseTimestampToSeconds, buildZeroAiSectionTree, buildZeroAiGuide, buildKnowledgeMarkdown, buildScopeLabel, collectCourseSubtitles, estimateKnowledgeTokens, seekCourseTime, sanitizeCompleteText, computeTextSimilarity } from './knowledge-vtt.js';
 import { assignStableSegmentIds, buildSegmentIndex, buildCourseSegmentIndex, normalizeSegmentId, verifyCitation } from './knowledge-citations.js';
 
@@ -181,8 +181,9 @@ export function loadAiSettings(win, options = {}) {
   const transport = ['auto', 'gm', 'fetch'].includes(parsed.transport) ? parsed.transport : 'auto';
   const baseUrl = typeof parsed.baseUrl === 'string' ? parsed.baseUrl.trim() : preset.baseUrl;
   const model = typeof parsed.model === 'string' ? parsed.model.trim() : preset.model;
+  const autoGenerateOnLearn = parsed.autoGenerateOnLearn === true;
   const { apiKey } = readStoredAiApiKey(win, options);
-  return { provider, baseUrl, model, transport, apiKey };
+  return { provider, baseUrl, model, transport, apiKey, autoGenerateOnLearn };
 }
 
 export function saveAiSettings(win, input, options = {}) {
@@ -193,7 +194,8 @@ export function saveAiSettings(win, input, options = {}) {
   const model = typeof input?.model === 'string' ? input.model.trim() : current.model;
   const transport = ['auto', 'gm', 'fetch'].includes(input?.transport) ? input.transport : current.transport;
   const apiKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : current.apiKey;
-  const cfgRes = writeStoredAiConfig(win, { provider, baseUrl, model, transport }, options);
+  const autoGenerateOnLearn = typeof input?.autoGenerateOnLearn === 'boolean' ? input.autoGenerateOnLearn : current.autoGenerateOnLearn;
+  const cfgRes = writeStoredAiConfig(win, { provider, baseUrl, model, transport, autoGenerateOnLearn }, options);
   if (!cfgRes.ok) {
     return { ok: false, error: cfgRes.error || '写入 AI 配置失败，请检查存储权限。' };
   }
@@ -205,7 +207,7 @@ export function saveAiSettings(win, input, options = {}) {
     ok: true,
     backend: keyRes.backend || cfgRes.backend,
     degraded: Boolean(keyRes.degraded || cfgRes.degraded),
-    settings: { provider, baseUrl, model, transport, apiKey },
+    settings: { provider, baseUrl, model, transport, apiKey, autoGenerateOnLearn },
   };
 }
 
@@ -2012,12 +2014,83 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
   let activeAbort = null;
   let modelsAbort = null;
   let testAbort = null;
+  let captureAbort = null;
   let lastCourseData = null;
+  const capturingCourses = new Set();
+  const capturedSessions = new Map(); // courseId -> 'ai' | 'local' | 'no-subtitle'
   const settingsListeners = new Set();
+  const archiveListeners = new Set();
   const emitSettingsChange = nextSettings => {
     for (const fn of settingsListeners) {
       try { fn(nextSettings); } catch { /* ignore listener error */ }
     }
+  };
+  const emitArchiveChange = summary => {
+    for (const fn of archiveListeners) {
+      try { fn(summary); } catch { /* ignore listener error */ }
+    }
+  };
+
+  const getLiveRouteInfo = () => {
+    let hash = '';
+    try { hash = String(pageWin?.location?.hash || win?.location?.hash || ''); } catch { hash = ''; }
+    const m = /^#\/study\/course\/detail\/(?:subject-course\/)?([A-Za-z0-9_-]+)\/\d+(?:\/([A-Za-z0-9_-]+))?/u.exec(hash);
+    if (!m) return { isCourse: false, courseId: null, subjectId: null, route: hash };
+    return { isCourse: true, courseId: m[1], subjectId: m[2] || null, route: hash };
+  };
+
+  const resolveTaskMetaForCourse = courseId => {
+    const cid = String(courseId || '').trim();
+    if (!cid) return { title: '', subjectId: null, subjectTitle: '', route: '' };
+    const st = controller?.getState?.();
+    for (const task of (st?.tasks || [])) {
+      const hit = (task?.courses || []).find(c => String(c.id) === cid);
+      if (hit) {
+        return {
+          title: hit.title || '',
+          subjectId: task.subject?.id || null,
+          subjectTitle: task.subject?.title || task.target || '',
+          route: hit.route || '',
+        };
+      }
+    }
+    return { title: '', subjectId: null, subjectTitle: '', route: '' };
+  };
+
+  const persistCourseArchive = ({ courseData, tree, markdown, estimates, usedAi, fallback, failedSections, provider, model, channel, cachedAt, meta = {} }) => {
+    const cid = courseData?.courseId || tree?.courseId || meta.courseId || null;
+    if (!cid || cid === 'unknown') return null;
+    const taskMeta = resolveTaskMetaForCourse(cid);
+    const live = getLiveRouteInfo();
+    const res = saveCourseGuideArchive(win, cid, {
+      courseId: cid,
+      title: meta.title || courseData?.title || tree?.courseTitle || taskMeta.title || '课程导览',
+      subjectId: meta.subjectId || taskMeta.subjectId || (live.courseId === cid ? live.subjectId : null),
+      subjectTitle: meta.subjectTitle || taskMeta.subjectTitle || '',
+      route: meta.route || taskMeta.route || (live.courseId === cid ? live.route : ''),
+      hasSubtitle: Boolean(courseData?.hasAnySubtitle || (courseData?.captionedSections || 0) > 0 || (tree && !tree.noSubtitle)),
+      captionedSections: Number.isFinite(courseData?.captionedSections) ? courseData.captionedSections : undefined,
+      usedAi: Boolean(usedAi),
+      fallback: Boolean(fallback),
+      failedSections: Array.isArray(failedSections) ? failedSections : [],
+      tree,
+      markdown,
+      courseData,
+      estimates,
+      provider,
+      model,
+      channel,
+      cachedAt,
+    }, { gmStorage });
+    if (res.ok) {
+      const summary = getCourseGuideSummary(win, cid, { gmStorage });
+      if (summary) {
+        capturedSessions.set(cid, summary.status);
+        emitArchiveChange(summary);
+      }
+      return summary;
+    }
+    return null;
   };
 
   const findCachedForData = (data, preferredScope = null, sectionId = null, matchSettings = null) => {
@@ -2080,6 +2153,86 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
       settingsListeners.add(fn);
       return () => { settingsListeners.delete(fn); };
     },
+    onArchiveChange: fn => {
+      if (typeof fn !== 'function') return () => {};
+      archiveListeners.add(fn);
+      return () => { archiveListeners.delete(fn); };
+    },
+    getCurrentRouteCourseId: () => getLiveRouteInfo().courseId,
+    listArchives: () => listArchivedCourseGuides(win, { gmStorage }),
+    getCourseArchiveSummary: courseId => getCourseGuideSummary(win, courseId, { gmStorage }),
+    loadCourseArchive: courseId => loadCourseGuideArchive(win, courseId, { gmStorage }),
+    async captureCurrentCourse({ courseId = null, title = '', subjectId = null, subjectTitle = '', route = '', triggerAutoAi = false } = {}) {
+      const live = getLiveRouteInfo();
+      const targetId = String(courseId || live.courseId || '').trim();
+      if (!targetId || (live.courseId && live.courseId !== targetId)) return null;
+      if (capturingCourses.has(targetId)) return getCourseGuideSummary(win, targetId, { gmStorage });
+      const existing = getCourseGuideSummary(win, targetId, { gmStorage });
+      const settings = loadAiSettings(win, { gmStorage });
+      const wantsAutoAi = Boolean(triggerAutoAi && settings.autoGenerateOnLearn && settings.apiKey?.trim());
+      if (existing && (existing.status === 'ai' || (!wantsAutoAi && capturedSessions.get(targetId) === existing.status))) {
+        return existing;
+      }
+      capturingCourses.add(targetId);
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;
+      captureAbort = ac;
+      try {
+        const data = await collectCourseSubtitles({ win, pageWin, scope: 'course', httpGet: httpGetVtt, signal: ac?.signal });
+        if (!data || !data.courseId || String(data.courseId) !== targetId) return existing;
+        const estimates = {
+          section: estimateKnowledgeTokens(data, 'section'),
+          course: estimateKnowledgeTokens(data, 'course'),
+        };
+        const zero = buildZeroAiGuide(data, { scope: 'course' });
+        let summary = persistCourseArchive({
+          courseData: data,
+          tree: zero.tree,
+          markdown: zero.markdown,
+          estimates,
+          usedAi: false,
+          fallback: false,
+          failedSections: [],
+          meta: { courseId: targetId, title, subjectId, subjectTitle, route: route || live.route },
+        });
+        if (wantsAutoAi && data.hasAnySubtitle && summary?.status !== 'ai' && !activeAbort) {
+          const aiRes = await summarizeCourseWithAi(data, settings, {
+            scope: 'course',
+            signal: ac?.signal,
+            gmRequest,
+            fetchFn: resolveFetch(),
+          });
+          if (aiRes?.usedAi && !aiRes.aborted) {
+            const cacheKey = buildKnowledgeCacheKey(data.courseId, 'course');
+            saveKnowledgeCache(win, cacheKey, {
+              ...aiRes,
+              scope: 'course',
+              provider: settings.provider,
+              model: settings.model,
+            });
+            summary = persistCourseArchive({
+              courseData: data,
+              tree: aiRes.tree,
+              markdown: aiRes.markdown,
+              estimates,
+              usedAi: aiRes.usedAi,
+              fallback: aiRes.fallback,
+              failedSections: aiRes.failedSections || [],
+              provider: settings.provider,
+              model: settings.model,
+              channel: aiRes.channel,
+              cachedAt: Date.now(),
+              meta: { courseId: targetId, title, subjectId, subjectTitle, route: route || live.route },
+            });
+          }
+        }
+        return summary;
+      } catch {
+        return existing;
+      } finally {
+        capturingCourses.delete(targetId);
+        if (captureAbort === ac) captureAbort = null;
+      }
+    },
     clearCache: key => clearKnowledgeCache(win, key),
     getStorageStatus: () => getStorageStatus(win, { gmStorage }),
     getMigrationReceipt: () => readMigrationReceipt(win, { gmStorage }),
@@ -2129,6 +2282,8 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
     abort() {
       try { activeAbort?.abort?.(); } catch { /* ignore */ }
       activeAbort = null;
+      try { captureAbort?.abort?.(); } catch { /* ignore */ }
+      captureAbort = null;
       this.abortFetchModels();
       this.abortTestConnection();
     },
@@ -2144,12 +2299,150 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
         zeroAi: buildZeroAiGuide(data, { scope, sectionId }),
       };
     },
-    async analyze({ scope = 'section', sectionId = null, useAi = false, forceRefresh = false, preferCacheOnOpen = false, onProgress } = {}) {
+    async analyze({ courseId = null, scope = 'section', sectionId = null, useAi = false, forceRefresh = false, preferCacheOnOpen = false, onProgress } = {}) {
       try { activeAbort?.abort?.(); } catch { /* ignore */ }
       activeAbort = null;
       const ac = typeof AbortController === 'function' ? new AbortController() : null;
       activeAbort = ac;
       try {
+        const live = getLiveRouteInfo();
+        const requestedCid = courseId ? String(courseId).trim() : null;
+        const isArchivedCrossCourse = Boolean(requestedCid && requestedCid !== live.courseId);
+
+        if (isArchivedCrossCourse) {
+          const archived = loadCourseGuideArchive(win, requestedCid, { gmStorage });
+          if (!archived) {
+            return {
+              courseData: { courseId: requestedCid, title: '未找到归档课程', sections: [], captionedSections: 0, hasAnySubtitle: false },
+              estimates: {},
+              tree: { courseId: requestedCid, courseTitle: '未找到归档课程', scope: 'course', mode: 'local', noSubtitle: true, hasAnySubtitle: false, sections: [] },
+              markdown: '',
+              usedAi: false,
+              fallback: false,
+              noSubtitle: true,
+              skippedNoSubtitleSections: [],
+              failedSections: [],
+              fromCache: false,
+              isArchivedView: true,
+            };
+          }
+          const data = archived.courseData || {
+            courseId: archived.courseId,
+            title: archived.title,
+            activeSectionId: sectionId || archived.tree?.activeSectionId || archived.tree?.sections?.[0]?.sectionId || null,
+            captionedSections: archived.captionedSections || 0,
+            hasAnySubtitle: archived.hasSubtitle,
+            sections: archived.tree?.sections || [],
+          };
+          lastCourseData = data;
+          const focusSecId = sectionId || data.activeSectionId || data.sections?.[0]?.sectionId || null;
+          const effectiveScope = sectionId && scope === 'section' ? 'section' : scope;
+          const estimates = archived.estimates || {
+            section: estimateKnowledgeTokens({ ...data, activeSectionId: focusSecId }, 'section'),
+            course: estimateKnowledgeTokens(data, 'course'),
+          };
+          const currentSettings = loadAiSettings(win, { gmStorage });
+
+          if (!archived.hasSubtitle) {
+            const zero = buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId });
+            return {
+              courseData: data,
+              estimates,
+              tree: archived.tree || zero.tree,
+              markdown: archived.markdown || zero.markdown,
+              usedAi: false,
+              fallback: false,
+              noSubtitle: true,
+              skippedNoSubtitleSections: [],
+              failedSections: [],
+              fromCache: true,
+              cachedAt: archived.cachedAt || archived.updatedAt,
+              isArchivedView: true,
+              courseRoute: archived.route || '',
+            };
+          }
+
+          if (!useAi || (!forceRefresh && preferCacheOnOpen)) {
+            if (!useAi && effectiveScope === 'section' && focusSecId && !archived.usedAi) {
+              const zeroSec = buildZeroAiGuide(data, { scope: 'section', sectionId: focusSecId });
+              return {
+                courseData: data,
+                estimates,
+                ...zeroSec,
+                usedAi: false,
+                fallback: false,
+                noSubtitle: Boolean(zeroSec.tree?.noSubtitle),
+                skippedNoSubtitleSections: zeroSec.tree?.skippedNoSubtitleSections || [],
+                failedSections: [],
+                fromCache: true,
+                cachedAt: archived.cachedAt || archived.updatedAt,
+                isArchivedView: true,
+                courseRoute: archived.route || '',
+              };
+            }
+            return {
+              courseData: data,
+              estimates,
+              tree: archived.tree || buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId }).tree,
+              markdown: archived.markdown || '',
+              usedAi: Boolean(archived.usedAi || archived.status === 'ai' || archived.tree?.mode === 'ai'),
+              fallback: Boolean(archived.fallback),
+              noSubtitle: false,
+              skippedNoSubtitleSections: archived.tree?.skippedNoSubtitleSections || [],
+              failedSections: archived.failedSections || [],
+              channel: archived.channel || null,
+              fromCache: true,
+              cachedAt: archived.cachedAt || archived.updatedAt,
+              isArchivedView: true,
+              courseRoute: archived.route || '',
+            };
+          }
+
+          // Upgrade archived course using AI directly from its saved subtitle archive!
+          const aiRes = await summarizeCourseWithAi(data, currentSettings, {
+            scope: effectiveScope,
+            sectionId: focusSecId,
+            onProgress,
+            signal: ac?.signal,
+            gmRequest,
+            fetchFn: resolveFetch(),
+          });
+          let cacheKey = null;
+          if (aiRes.usedAi && !aiRes.aborted) {
+            cacheKey = buildKnowledgeCacheKey(data.courseId, effectiveScope, focusSecId);
+            saveKnowledgeCache(win, cacheKey, {
+              ...aiRes,
+              scope: effectiveScope,
+              provider: currentSettings.provider,
+              model: currentSettings.model,
+            });
+            persistCourseArchive({
+              courseData: data,
+              tree: aiRes.tree,
+              markdown: aiRes.markdown,
+              estimates,
+              usedAi: aiRes.usedAi,
+              fallback: aiRes.fallback,
+              failedSections: aiRes.failedSections || [],
+              provider: currentSettings.provider,
+              model: currentSettings.model,
+              channel: aiRes.channel,
+              cachedAt: Date.now(),
+              meta: { courseId: archived.courseId, title: archived.title, subjectId: archived.subjectId, subjectTitle: archived.subjectTitle, route: archived.route },
+            });
+          }
+          return {
+            courseData: data,
+            estimates,
+            ...aiRes,
+            fromCache: false,
+            cachedAt: cacheKey ? Date.now() : null,
+            cacheKey,
+            isArchivedView: true,
+            courseRoute: archived.route || '',
+          };
+        }
+
         const effectiveScope = sectionId && scope === 'section' ? 'section' : scope;
         const collectScope = preferCacheOnOpen && !sectionId ? 'course' : effectiveScope;
         const data = await collectCourseSubtitles({ win, pageWin, scope: collectScope, sectionId, httpGet: httpGetVtt, signal: ac?.signal });
@@ -2179,6 +2472,19 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
               skippedNoSubtitleSections: cached.hit.tree.skippedNoSubtitleSections || data.skippedNoSubtitleSections || [],
               hasAnySubtitle: data.hasAnySubtitle,
             };
+            persistCourseArchive({
+              courseData: data,
+              tree: mergedTree,
+              markdown: cached.hit.markdown,
+              estimates,
+              usedAi: cached.hit.usedAi,
+              fallback: cached.hit.fallback,
+              failedSections: cached.hit.failedSections || [],
+              provider: cached.hit.provider,
+              model: cached.hit.model,
+              channel: cached.hit.channel,
+              cachedAt: cached.hit.cachedAt,
+            });
             return {
               courseData: data,
               estimates,
@@ -2193,12 +2499,24 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
               fromCache: true,
               cachedAt: cached.hit.cachedAt,
               cacheKey: cached.key,
+              isArchivedView: false,
             };
           }
         }
 
         if (!useAi) {
           const zero = buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId });
+          if (data.courseId) {
+            persistCourseArchive({
+              courseData: data,
+              tree: zero.tree,
+              markdown: zero.markdown,
+              estimates,
+              usedAi: false,
+              fallback: false,
+              failedSections: [],
+            });
+          }
           return {
             courseData: data,
             estimates,
@@ -2209,6 +2527,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
             skippedNoSubtitleSections: zero.tree.skippedNoSubtitleSections || [],
             failedSections: [],
             fromCache: false,
+            isArchivedView: false,
           };
         }
 
@@ -2232,6 +2551,21 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
             model: settings.model,
           });
         }
+        if (!result.aborted && data.courseId) {
+          persistCourseArchive({
+            courseData: data,
+            tree: result.tree,
+            markdown: result.markdown,
+            estimates,
+            usedAi: result.usedAi,
+            fallback: result.fallback,
+            failedSections: result.failedSections || [],
+            provider: settings.provider,
+            model: settings.model,
+            channel: result.channel,
+            cachedAt: Date.now(),
+          });
+        }
 
         return {
           courseData: data,
@@ -2240,6 +2574,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
           fromCache: false,
           cachedAt: cacheKey ? Date.now() : null,
           cacheKey,
+          isArchivedView: false,
         };
       } finally {
         if (activeAbort === ac) activeAbort = null;
@@ -2248,6 +2583,26 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
     getLastCourseData: () => lastCourseData,
     seek({ sectionId, seconds, unmute = false, expectedCourseId = null }) {
       const state = controller?.getState?.();
+      const targetCid = expectedCourseId || lastCourseData?.courseId || null;
+      const live = getLiveRouteInfo();
+      if (targetCid && live.courseId && String(targetCid) !== String(live.courseId)) {
+        return {
+          ok: false,
+          degraded: true,
+          crossCourse: true,
+          targetCourseId: targetCid,
+          message: '当前正在其他课程页，暂不跳转以免打断正在学习的课程。',
+        };
+      }
+      if (targetCid && !live.isCourse) {
+        return {
+          ok: false,
+          degraded: true,
+          crossCourse: true,
+          targetCourseId: targetCid,
+          message: '当前不在该课程播放页，可点击前往该课程后再跳播。',
+        };
+      }
       const queueRunning = Boolean(state && ['running', 'preparing', 'waiting'].includes(state.status));
       const autoMuteEnabled = state?.automation?.mute !== false;
       return seekCourseTime({
@@ -2259,7 +2614,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
         queueRunning,
         unmute,
         autoMuteEnabled,
-        expectedCourseId: expectedCourseId || lastCourseData?.courseId || null,
+        expectedCourseId: targetCid,
       });
     },
   };

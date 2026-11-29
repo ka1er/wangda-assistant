@@ -21,6 +21,8 @@ export const WD_TUTOR_STORAGE_KEYS = {
 const wdKtutMaxMessagesPerSession = 60;
 const wdKtutHistoryTurnsForPrompt = 6;
 const wdKtutStyleId = 'wd-section-guide-entry-style';
+export const WD_NO_SUBTITLE_TOOLTIP = '该课程没有配套字幕，无法进行 AI 解析。';
+export const WD_PENDING_GUIDE_TOOLTIP = '学习该课程后自动检测字幕并生成导览。';
 let wdKtutSessionSeq = 0;
 
 export function buildTutorSectionKey(courseId, sectionId) {
@@ -891,6 +893,29 @@ export function readSectionDomStudyStatus(dl, modelSection = null, doc = null) {
   return evaluateSectionStudyStatus({ domStatus, modelFinishStatus, progress, active, isPlaying });
 }
 
+function wdKtutEnsureHostGuideStyle(doc) {
+  if (!doc || doc.getElementById(wdKtutStyleId)) return;
+  const style = doc.createElement('style');
+  style.id = wdKtutStyleId;
+  style.textContent = [
+    '.wd-sec-guide-wrap,.wd-course-guide-wrap{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:8px;z-index:2;}',
+    '.wd-sec-guide-btn,.wd-course-guide-btn{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;min-height:22px;line-height:16px;font-size:11.5px;font-weight:500;letter-spacing:0.01em;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:#1E3A5F;background:#FAF8F4;border:1px solid #C9BFB0;border-radius:3px;cursor:pointer;white-space:nowrap;transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease;}',
+    '.wd-sec-guide-btn::before,.wd-course-guide-btn::before{content:"§";font-family:"Songti SC","Noto Serif SC",Georgia,serif;font-weight:700;font-size:11px;opacity:.78;}',
+    '.wd-course-guide-btn[data-wd-guide-state="ai"]{color:#FAF8F4;background:#1E3A5F;border-color:#1E3A5F;}',
+    '.wd-course-guide-btn[data-wd-guide-state="ai"]:hover:not(:disabled){background:#152B47;border-color:#152B47;color:#FAF8F4;}',
+    '.wd-sec-guide-btn:hover:not(:disabled),.wd-course-guide-btn:hover:not(:disabled){background:#F2EFE8;border-color:#1E3A5F;color:#152B47;}',
+    '.wd-sec-guide-btn:active:not(:disabled),.wd-course-guide-btn:active:not(:disabled){transform:scale(.98);}',
+    '.wd-sec-guide-btn:focus-visible,.wd-course-guide-btn:focus-visible{outline:2px solid #1E3A5F;outline-offset:2px;}',
+    '.wd-sec-guide-btn:disabled,.wd-course-guide-btn:disabled{color:#8E887E;background:#F2EFE8;border-color:#DDD6CA;cursor:not-allowed;opacity:.85;}',
+    '.wd-sec-guide-btn:disabled::before,.wd-course-guide-btn:disabled::before{opacity:.48;}',
+    '.wd-guide-tooltip{position:absolute;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%) translateY(2px);padding:5px 9px;border-radius:3px;background:#1C1B19;color:#FAF8F4;font-size:11.5px;line-height:1.45;font-weight:400;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,.22);pointer-events:none;opacity:0;visibility:hidden;z-index:2147483645;transition:opacity .14s ease,transform .14s ease,visibility .14s ease;}',
+    '.wd-guide-tooltip::after{content:"";position:absolute;left:50%;top:100%;transform:translateX(-50%);border:4px solid transparent;border-top-color:#1C1B19;}',
+    '.wd-sec-guide-wrap:hover .wd-guide-tooltip,.wd-course-guide-wrap:hover .wd-guide-tooltip,.wd-sec-guide-wrap:focus-within .wd-guide-tooltip,.wd-course-guide-wrap:focus-within .wd-guide-tooltip{opacity:1;visibility:visible;transform:translateX(-50%) translateY(0);}',
+    '@media (prefers-color-scheme:dark){.wd-sec-guide-btn,.wd-course-guide-btn{color:#9AC0E6;background:#201E1B;border-color:rgba(236,232,223,.24);}.wd-sec-guide-btn:hover:not(:disabled),.wd-course-guide-btn:hover:not(:disabled){background:#282521;border-color:#9AC0E6;color:#ECE8DF;}.wd-course-guide-btn[data-wd-guide-state="ai"]{color:#FAF8F4;background:#2C507A;border-color:#2C507A;}.wd-sec-guide-btn:disabled,.wd-course-guide-btn:disabled{color:#8E877B;background:#1D1B18;border-color:rgba(236,232,223,.14);}.wd-guide-tooltip{background:#2A2723;color:#ECE8DF;border:1px solid rgba(236,232,223,.2);}.wd-guide-tooltip::after{border-top-color:#2A2723;}}',
+  ].join('');
+  (doc.head || doc.documentElement).append(style);
+}
+
 export function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, maxConcurrency = 2, onOpenSection } = {}) {
   const doc = win?.document;
   if (!doc || typeof onOpenSection !== 'function') {
@@ -901,20 +926,6 @@ export function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, m
   let lastRouteCourseId = null;
   const pendingPromises = new Set();
   const prober = createSubtitleAvailabilityProber({ win, pageWin, httpGet, maxConcurrency });
-
-  const ensureStyle = () => {
-    if (doc.getElementById(wdKtutStyleId)) return;
-    const style = doc.createElement('style');
-    style.id = wdKtutStyleId;
-    style.textContent = [
-      '.wd-sec-guide-btn{display:inline-flex;align-items:center;gap:3px;margin-left:8px;padding:2px 8px;min-height:22px;line-height:16px;font-size:11px;font-weight:600;letter-spacing:-0.01em;font-family:-apple-system,BlinkMacSystemFont,"Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:#1d4ed8;background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.26);border-radius:999px;cursor:pointer;vertical-align:middle;position:relative;z-index:2;transition:background .15s ease,border-color .15s ease,color .15s ease,transform .12s ease;}',
-      '.wd-sec-guide-btn:hover{background:rgba(37,99,235,.15);border-color:rgba(37,99,235,.48);color:#1e40af;}',
-      '.wd-sec-guide-btn:active{transform:scale(.97);}',
-      '.wd-sec-guide-btn:focus-visible{outline:2px solid #2563eb;outline-offset:2px;}',
-      '@media (prefers-color-scheme:dark){.wd-sec-guide-btn{color:#93c5fd;background:rgba(59,130,246,.16);border-color:rgba(96,165,250,.36);}.wd-sec-guide-btn:hover{background:rgba(59,130,246,.28);border-color:rgba(96,165,250,.6);color:#dbeafe;}}',
-    ].join('');
-    (doc.head || doc.documentElement).append(style);
-  };
 
   const extractSectionId = dl => {
     const id = String(dl?.id || '');
@@ -930,36 +941,59 @@ export function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, m
     ev.stopImmediatePropagation?.();
   };
 
-  const removeGuideFromDl = dl => {
-    const existing = dl.querySelector(':scope > dd > button[data-wd-section-guide], :scope > button[data-wd-section-guide]');
-    if (existing) existing.remove();
-  };
-
-  const ensureGuideOnDl = (dl, sectionId) => {
-    ensureStyle();
-    let btn = dl.querySelector(':scope > dd > button[data-wd-section-guide], :scope > button[data-wd-section-guide]');
-    if (btn) {
-      btn.dataset.wdSectionGuide = sectionId;
-      return;
+  const ensureGuideOnDl = (dl, sectionId, { state = 'available', tooltip = '' } = {}) => {
+    wdKtutEnsureHostGuideStyle(doc);
+    let wrap = dl.querySelector(':scope > dd > span[data-wd-section-guide-wrap], :scope > span[data-wd-section-guide-wrap]');
+    let btn = wrap?.querySelector('button[data-wd-section-guide]') || dl.querySelector(':scope > dd > button[data-wd-section-guide], :scope > button[data-wd-section-guide]');
+    let tip = wrap?.querySelector('.wd-guide-tooltip') || null;
+    if (!wrap) {
+      wrap = doc.createElement('span');
+      wrap.className = 'wd-sec-guide-wrap';
+      wrap.dataset.wdSectionGuideWrap = sectionId;
+      wrap.addEventListener('mousedown', stopAll);
+      wrap.addEventListener('pointerdown', stopAll);
+      wrap.addEventListener('click', stopAll);
+      const host = dl.querySelector(':scope > dd') || dl;
+      host.append(wrap);
     }
-    btn = doc.createElement('button');
-    btn.type = 'button';
-    btn.className = 'wd-sec-guide-btn';
+    if (!btn) {
+      btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wd-sec-guide-btn';
+      btn.textContent = 'AI 导览';
+      btn.addEventListener('mousedown', stopAll);
+      btn.addEventListener('pointerdown', stopAll);
+      btn.addEventListener('click', ev => {
+        stopAll(ev);
+        if (btn.disabled) return;
+        const titleEl = dl.querySelector('.qcontent');
+        const title = (titleEl?.getAttribute?.('title') || titleEl?.textContent || '').trim();
+        const courseId = dl.getAttribute('data-course-id') ?? dl.getAttribute('data-courseid') ?? null;
+        onOpenSection({ sectionId: btn.dataset.wdSectionGuide, title, courseId });
+      });
+      wrap.append(btn);
+    }
+    const isEnabled = state === 'available';
+    wrap.dataset.wdSectionGuideWrap = sectionId;
     btn.dataset.wdSectionGuide = sectionId;
-    btn.textContent = '💡 AI 导览';
-    btn.title = '打开本课节 AI 导览（总结 / 时间轴 / 问答 / 出题）';
-    btn.setAttribute('aria-label', '打开课节 AI 导览');
-    btn.addEventListener('mousedown', stopAll);
-    btn.addEventListener('pointerdown', stopAll);
-    btn.addEventListener('click', ev => {
-      stopAll(ev);
-      const titleEl = dl.querySelector('.qcontent');
-      const title = (titleEl?.getAttribute?.('title') || titleEl?.textContent || '').trim();
-      const courseId = dl.getAttribute('data-course-id') ?? dl.getAttribute('data-courseid') ?? null;
-      onOpenSection({ sectionId, title, courseId });
-    });
-    const host = dl.querySelector(':scope > dd') || dl;
-    host.append(btn);
+    btn.dataset.wdGuideState = state;
+    btn.disabled = !isEnabled;
+    btn.setAttribute('aria-disabled', String(!isEnabled));
+    btn.setAttribute('aria-label', isEnabled ? '打开课节 AI 导览' : (tooltip || WD_NO_SUBTITLE_TOOLTIP));
+    btn.title = isEnabled ? '打开本课节 AI 导览（总结 / 时间轴 / 问答 / 出题）' : '';
+
+    if (!isEnabled && tooltip) {
+      if (!tip) {
+        tip = doc.createElement('span');
+        tip.className = 'wd-guide-tooltip';
+        tip.setAttribute('role', 'tooltip');
+        tip.dataset.wdGuideTooltip = '';
+        wrap.append(tip);
+      }
+      if (tip.textContent !== tooltip) tip.textContent = tooltip;
+    } else if (tip) {
+      tip.remove();
+    }
   };
 
   const refresh = () => {
@@ -982,34 +1016,41 @@ export function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, m
       const modInfo = prober.lookupSectionModuleInfo(courseId, sectionId, resourceId);
       const study = readSectionDomStudyStatus(dl, modInfo.matchedSection, doc);
 
-      // Gate 1: Must be explicitly learning or completed; unstarted / unknown never shows & never triggers network probe!
-      if (!study.eligible) {
-        removeGuideFromDl(dl);
+      const cached = prober.getCached({ courseId, sectionId, resourceId, active });
+      if (cached && cached.available === false) {
+        ensureGuideOnDl(dl, sectionId, { state: 'no-subtitle', tooltip: WD_NO_SUBTITLE_TOOLTIP });
         continue;
       }
 
-      // Gate 2: Must have usable subtitles (captionVtt or Video.js captions cues); lazy + bounded concurrency + cached!
-      const cached = prober.getCached({ courseId, sectionId, resourceId, active });
+      // Gate 1: Unstarted / unknown shows grey disabled badge with 0 network probe!
+      if (!study.eligible) {
+        ensureGuideOnDl(dl, sectionId, { state: 'unstarted', tooltip: WD_PENDING_GUIDE_TOOLTIP });
+        continue;
+      }
+
+      // Gate 2: Learning / completed -> check cached subtitle probe; confirmed no-subtitle renders grey disabled with exact tooltip!
       if (cached) {
         if (shouldShowSectionGuide({ hasSubtitle: cached.available, studyStatus: study })) {
-          ensureGuideOnDl(dl, sectionId);
+          ensureGuideOnDl(dl, sectionId, { state: 'available' });
           eligibleMounted += 1;
         } else {
-          removeGuideFromDl(dl);
+          ensureGuideOnDl(dl, sectionId, { state: 'no-subtitle', tooltip: WD_NO_SUBTITLE_TOOLTIP });
         }
         continue;
       }
 
-      // Do not render placeholder while probing; probe lazily in background and update asynchronously
-      removeGuideFromDl(dl);
+      // While probing lazily in background, show muted disabled state until subtitle check resolves
+      ensureGuideOnDl(dl, sectionId, { state: 'probing', tooltip: '正在检测本课节字幕…' });
       const probePromise = prober.probeSection({ courseId, sectionId, resourceId, active }).then(res => {
         if (destroyed || !dl.isConnected) return;
         const latestModInfo = prober.lookupSectionModuleInfo(courseId, sectionId, resourceId);
         const latestStudy = readSectionDomStudyStatus(dl, latestModInfo.matchedSection, doc);
-        if (shouldShowSectionGuide({ hasSubtitle: res?.available === true, studyStatus: latestStudy })) {
-          ensureGuideOnDl(dl, sectionId);
+        if (!latestStudy.eligible) {
+          ensureGuideOnDl(dl, sectionId, { state: 'unstarted', tooltip: WD_PENDING_GUIDE_TOOLTIP });
+        } else if (shouldShowSectionGuide({ hasSubtitle: res?.available === true, studyStatus: latestStudy })) {
+          ensureGuideOnDl(dl, sectionId, { state: 'available' });
         } else {
-          removeGuideFromDl(dl);
+          ensureGuideOnDl(dl, sectionId, { state: 'no-subtitle', tooltip: WD_NO_SUBTITLE_TOOLTIP });
         }
       });
       pendingPromises.add(probePromise);
@@ -1063,11 +1104,11 @@ export function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, m
           continue;
         }
         for (const node of rec.addedNodes) {
-          if (node.nodeType === 1 && node.id !== wdKtutStyleId && !node.matches?.('[data-wd-section-guide]') && !node.closest?.('#wangda-assistant')) {
+          if (node.nodeType === 1 && node.id !== wdKtutStyleId && !node.matches?.('[data-wd-section-guide],[data-wd-section-guide-wrap],[data-wd-course-guide],[data-wd-course-guide-wrap]') && !node.closest?.('#wangda-assistant,[data-wd-section-guide-wrap],[data-wd-course-guide-wrap]')) {
             scheduleRefresh();
             return;
           }
-          if (node.nodeType === 3 && node.parentElement?.closest?.('dl[id*="show-sections"]')) {
+          if (node.nodeType === 3 && !node.parentElement?.closest?.('[data-wd-section-guide-wrap],[data-wd-course-guide-wrap]') && node.parentElement?.closest?.('dl[id*="show-sections"]')) {
             scheduleRefresh();
             return;
           }
@@ -1094,8 +1135,158 @@ export function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, m
       win.removeEventListener?.('hashchange', onHashChange);
       doc.removeEventListener?.('play', onMediaPlay, true);
       prober.destroy();
-      for (const btn of doc.querySelectorAll('button[data-wd-section-guide]')) btn.remove();
-      doc.getElementById(wdKtutStyleId)?.remove();
+      for (const node of doc.querySelectorAll('[data-wd-section-guide-wrap], button[data-wd-section-guide]')) node.remove();
+      if (!doc.querySelector('[data-wd-course-guide-wrap]')) doc.getElementById(wdKtutStyleId)?.remove();
+    },
+  };
+}
+
+export function mountSubjectCourseGuideBadges({ win, getCourseSummary, onOpenCourse } = {}) {
+  const doc = win?.document;
+  if (!doc || typeof getCourseSummary !== 'function' || typeof onOpenCourse !== 'function') {
+    return { refresh() { return 0; }, destroy() {} };
+  }
+  let destroyed = false;
+  let scheduled = false;
+
+  const stopAll = ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.stopImmediatePropagation?.();
+  };
+
+  const attr = (el, name) => el?.getAttribute?.(`data-${name}`) ?? el?.getAttribute?.(`data-${name.replace(/-/gu, '')}`) ?? null;
+
+  const collectSubjectCards = () => {
+    let hash = '';
+    try { hash = String(win?.location?.hash || ''); } catch { return []; }
+    if (!/^#\/study\/subject\/detail\//u.test(hash)) return [];
+    const results = [];
+    const seen = new Set();
+    const candidates = [
+      ...doc.querySelectorAll('.catalog-state-info2 .item-wrap, .catalog-state-info .item-wrap, .content.new .img.course-item'),
+    ];
+    for (const card of candidates) {
+      if (card.closest?.('#wangda-assistant')) continue;
+      const trigger = card.querySelector('[data-resource-id],[data-resourceid]') || (attr(card, 'resource-id') ? card : null);
+      if (!trigger) continue;
+      const courseId = attr(trigger, 'resource-id');
+      const secType = attr(trigger, 'section-type');
+      if (!courseId || (secType && secType !== '10') || seen.has(courseId)) continue;
+      seen.add(courseId);
+      const titleNode = card.querySelector('.title-row .h3, .course-name, .name, .title, h3, [title]');
+      const title = (titleNode?.getAttribute?.('title') || titleNode?.textContent || '').trim();
+      const mountHost = card.querySelector('.status-row, .item-bottom, .bottom, .info-bottom, .course-status') || card;
+      results.push({ card, mountHost, courseId, title });
+    }
+    return results;
+  };
+
+  const refresh = () => {
+    if (destroyed) return 0;
+    const cards = collectSubjectCards();
+    if (!cards.length) return 0;
+    wdKtutEnsureHostGuideStyle(doc);
+    let mountedCount = 0;
+    for (const { mountHost, courseId, title } of cards) {
+      const summary = getCourseSummary(courseId);
+      const state = summary?.status === 'ai'
+        ? 'ai'
+        : summary?.status === 'local'
+          ? 'local'
+          : summary?.status === 'no-subtitle'
+            ? 'no-subtitle'
+            : 'pending';
+      const isEnabled = state === 'ai' || state === 'local';
+      const tooltip = state === 'no-subtitle'
+        ? WD_NO_SUBTITLE_TOOLTIP
+        : state === 'pending'
+          ? WD_PENDING_GUIDE_TOOLTIP
+          : '';
+
+      let wrap = mountHost.querySelector(`:scope > span[data-wd-course-guide-wrap="${courseId}"]`);
+      let btn = wrap?.querySelector('button[data-wd-course-guide]') || null;
+      let tip = wrap?.querySelector('.wd-guide-tooltip') || null;
+      if (!wrap) {
+        wrap = doc.createElement('span');
+        wrap.className = 'wd-course-guide-wrap';
+        wrap.dataset.wdCourseGuideWrap = courseId;
+        wrap.addEventListener('mousedown', stopAll);
+        wrap.addEventListener('pointerdown', stopAll);
+        wrap.addEventListener('click', stopAll);
+        mountHost.append(wrap);
+      }
+      if (!btn) {
+        btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'wd-course-guide-btn';
+        btn.addEventListener('mousedown', stopAll);
+        btn.addEventListener('pointerdown', stopAll);
+        btn.addEventListener('click', ev => {
+          stopAll(ev);
+          if (btn.disabled) return;
+          onOpenCourse({ courseId, title });
+        });
+        wrap.append(btn);
+      }
+      btn.dataset.wdCourseGuide = courseId;
+      btn.dataset.wdGuideState = state;
+      if (btn.textContent !== 'AI 导览') btn.textContent = 'AI 导览';
+      btn.disabled = !isEnabled;
+      btn.setAttribute('aria-disabled', String(!isEnabled));
+      btn.setAttribute('aria-label', isEnabled ? `回看《${title || '本课'}》AI 导览` : tooltip);
+      btn.title = isEnabled ? (state === 'ai' ? '已有 AI 精读导览，点击直接回溯' : '已有本地讲义留底，点击直接回溯') : '';
+      if (!isEnabled && tooltip) {
+        if (!tip) {
+          tip = doc.createElement('span');
+          tip.className = 'wd-guide-tooltip';
+          tip.setAttribute('role', 'tooltip');
+          tip.dataset.wdGuideTooltip = '';
+          wrap.append(tip);
+        }
+        if (tip.textContent !== tooltip) tip.textContent = tooltip;
+      } else if (tip) {
+        tip.remove();
+      }
+      mountedCount += 1;
+    }
+    return mountedCount;
+  };
+
+  const scheduleRefresh = () => {
+    if (destroyed || scheduled) return;
+    scheduled = true;
+    Promise.resolve().then(() => {
+      scheduled = false;
+      refresh();
+    });
+  };
+
+  const observer = typeof win.MutationObserver === 'function'
+    ? new win.MutationObserver(records => {
+      if (destroyed) return;
+      for (const rec of records) {
+        for (const node of rec.addedNodes) {
+          if (node.nodeType === 1 && node.id !== wdKtutStyleId && !node.matches?.('[data-wd-course-guide],[data-wd-course-guide-wrap],[data-wd-section-guide],[data-wd-section-guide-wrap]') && !node.closest?.('#wangda-assistant,[data-wd-course-guide-wrap],[data-wd-section-guide-wrap]')) {
+            scheduleRefresh();
+            return;
+          }
+        }
+      }
+    })
+    : null;
+  if (observer && doc.body) observer.observe(doc.body, { childList: true, subtree: true });
+  win.addEventListener?.('hashchange', scheduleRefresh);
+  refresh();
+
+  return {
+    refresh,
+    destroy() {
+      destroyed = true;
+      observer?.disconnect();
+      win.removeEventListener?.('hashchange', scheduleRefresh);
+      for (const node of doc.querySelectorAll('[data-wd-course-guide-wrap]')) node.remove();
+      if (!doc.querySelector('[data-wd-section-guide-wrap]')) doc.getElementById(wdKtutStyleId)?.remove();
     },
   };
 }

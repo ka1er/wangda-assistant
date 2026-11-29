@@ -301,18 +301,23 @@ test('等待平台确认阶段和媒体结束后超时原因在面板清晰可�
   f.close();
 });
 
-test('精简说明与子页聚焦：无冗余提示、回车搜索、设置折叠带摘要、报错上移且诊断可收起', async () => {
+test('精简说明与子页聚焦：无冗余提示、回车搜索、三分区导航与设置摘要、报错上移且诊断可收起', async () => {
   const f = fixture({ tasks: [] }); f.panel.open();
   assert.doesNotMatch(visibleText(f.root), /拖动 ↕|切换范围会重设|筛选不会取消|自动重试开启后/u);
-  assert.match(f.root.querySelector('[data-settings] summary').textContent, /09:00–24:00.*已静音/u);
+  assert.equal(f.root.querySelector('[data-panel-pane="queue"]').hidden, false);
+  assert.equal(f.root.querySelector('[data-panel-pane="ai"]').hidden, true);
+  assert.equal(f.root.querySelector('[data-panel-pane="settings"]').hidden, true);
+  assert.match(f.root.querySelector('[data-settings-summary]').textContent, /09:00–24:00.*已静音/u);
   await f.click('add');
-  assert.equal(f.root.querySelector('[data-settings]').hidden, true);
+  assert.equal(f.root.querySelector('[data-panel-nav]').hidden, true);
   const target = f.root.querySelector('[name="target"]'); target.value = '安全专区';
   target.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   for (let i = 0; i < 30; i++) await Promise.resolve();
   assert.deepEqual(f.calls.at(-1), ['search', '安全专区']);
   await f.click('back');
-  assert.equal(f.root.querySelector('[data-settings]').hidden, false);
+  assert.equal(f.root.querySelector('[data-panel-nav]').hidden, false);
+  await f.click('panel-tab-settings');
+  assert.equal(f.root.querySelector('[data-panel-pane="settings"]').hidden, false);
   await f.click('save-window');
   assert.equal(f.root.querySelector('[data-action="save-window"]').textContent, '已保存');
   await f.click('diagnose');
