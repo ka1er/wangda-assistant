@@ -11,3 +11,5 @@
 
 - `main` 上直接 `npm run build`，dist 里的 `@updateURL` / `@downloadURL` 指向 `main`。
 - 在 `beta` 分支上用 `WD_CHANNEL=beta npm run build`，地址指向 `beta`。
+
+本地开发用单独的 `网大助手 DEV` 条目（`@version 0.0.0-dev`，不写 `@updateURL`，关闭更新检查），构建后把 `dist` 内容粘进去验证，不要直接改日常使用的正式条目。
