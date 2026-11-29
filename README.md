@@ -1,17 +1,18 @@
 # 网大课程 AI 学习助手
 
-> **当前版本**：`v0.2.0-beta.1`（Release `Pre-release`）｜**正式版**：暂未发布（实测通过后发 `v0.2.0`）｜**版本规则**：见 [RELEASING.md](./RELEASING.md)
+> **当前版本**：`v0.2.0-beta.2`（Release `Pre-release`）｜**正式版**：暂未发布（实测通过后发 `v0.2.0`）｜**版本规则**：见 [RELEASING.md](./RELEASING.md)
 
-面向中移网大课程的 Tampermonkey 学习助手：在课程页提取字幕，生成课节导览、知识导图、强引用问答与自测；需要连续学习时，手动开启任务队列，按勾选依次学习多个专区。
+面向中移网大课程的 Tampermonkey 学习助手：在课程页提取字幕，生成课节导览、知识导图、强引用问答与自测，并自动按课归档沉淀讲义库；需要连续学习时，手动开启任务队列，按勾选依次学习多个专区。
 
 > 非中移官方工具，与网大平台无关。仅用于个人学习辅助；连续学习与自动重试默认关闭，需要手动开启，不代替人工完成必修课程，不绕过平台规则。请遵守所在单位与平台规定。
 
-当前版本为 **0.2.0-beta.1**，供小范围验证。稳定线 `main` 与测试线 `beta` 目前同版本，实际线上版本以对应地址脚本头部 `@version` 为准。自动化测试使用模拟页面，真实账号的全程学习和学时统计尚未完成核验。
+当前版本为 **0.2.0-beta.2**，供小范围验证。稳定线 `main` 与测试线 `beta` 目前同版本，实际线上版本以对应地址脚本头部 `@version` 为准。自动化测试使用模拟页面，真实账号的全程学习和学时统计尚未完成核验。
 
 ## 功能
 
-- **课节 AI 导览**：速览、细读、知识导图，支持零 AI 本地摘要与自配模型。
-- **强引用问答**：字幕按 `[S01]` 编号分段，回答引用原文可核验，点击可跳播并展开证据。
+- **讲义手稿 AI 导览**：桌面双栏手稿排版（左正文 + 右原字幕边注与问答），支持零 AI 本地摘要、自配模型精读与离线知识导图。
+- **每课自动归档与离线回溯**：学习时后台静默留底每门课原字幕与本地讲义（0 Token，可选开启「学完后自动生成 AI 精读」）；在侧边栏「讲义」库、任务课程行、课程课节列表与专题目录页均提供 `AI 导览` 图标，已完成历史课可随时离线回看而不打断当前播放，无字幕课程呈灰色禁用态并在悬停时提示原因。
+- **强引用问答**：字幕按 `[S01]` 编号分段，回答引用原文可核验，点击原地标黄展开前后邻段原字幕并自主决定是否跳播。
 - **出题自测与错题深挖**：按课节出题、记录掌握度，答错可新建“深挖这道题”会话。
 - **多模型配置**：预置 OpenAI、DeepSeek、通义千问、Kimi、GLM、OpenRouter、硅基流动、Gemini、Claude、Ollama 等，API Key 在油猴环境保存在隔离存储；非油猴环境降级为页面 localStorage 并告警。
 - **可选连续学习队列**：按专区/课程勾选串行执行；自动重试与跨时段续学默认关闭，需要时在“自动模式”手动开启。
@@ -20,8 +21,8 @@
 
 | 通道 | 安装地址 | 当前版本 |
 |---|---|---|
-| 稳定 | [main](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js) | 0.2.0-beta.1 |
-| 测试 | [beta](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta/dist/wangda-assistant.user.js) | 0.2.0-beta.1 |
+| 稳定 | [main](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js) | 0.2.0-beta.2 |
+| 测试 | [beta](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta/dist/wangda-assistant.user.js) | 0.2.0-beta.2 |
 
 `main` 是稳定线，只进验证过的代码；`beta` 是测试线，放还在验证的版本。两边现在同版本，因为 `0.2.0` 还没完成实测；验证通过后 `main` 升 `0.2.0` 正式版，`beta` 继续跑下一个测试版。装了哪个地址就跟哪个分支更新，已安装版本可在篡改猴脚本列表或助手面板标题旁查看。
 
