@@ -855,6 +855,13 @@ export function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
+  let modelsRevision = 0;
+  const invalidateModels = () => {
+    modelsRevision += 1;
+    aiFetchedModels = []; aiFetchedMeta = '';
+    setModelDropdownOpen(false); showAiModelsFeedback({});
+  };
+
   const handleFetchModels = async () => {
     if (aiFetchingModels) return;
     if (typeof kg.fetchModels !== 'function') {
@@ -862,10 +869,13 @@ export function createPanel(win, controller, version, knowledge = null) {
       return;
     }
     const vals = readAiFormValues();
+    const revision = modelsRevision;
     setFetchModelsLoading(true);
     showAiModelsFeedback({ tone: 'info', title: '正在请求模型列表…', hint: '等待服务商返回，可随时点「取消」中断。' });
     try {
       const res = await kg.fetchModels(vals);
+      const current = readAiFormValues();
+      if (revision !== modelsRevision || ['provider', 'baseUrl', 'apiKey', 'transport'].some(key => vals[key] !== current[key])) return;
       if (res.aborted) {
         showAiModelsFeedback({ tone: 'warn', title: '已取消获取模型', hint: '可稍后重新获取或直接手动填写模型名。' });
         return;
@@ -894,6 +904,7 @@ export function createPanel(win, controller, version, knowledge = null) {
       });
       try { aiModelSearch.focus(); } catch { /* ignore */ }
     } catch (err) {
+      if (revision !== modelsRevision) return;
       showAiModelsFeedback({
         tone: 'error',
         title: `获取模型异常：${err?.message || err}`,
@@ -1004,10 +1015,7 @@ export function createPanel(win, controller, version, knowledge = null) {
         }
       }
     }
-    aiFetchedModels = [];
-    aiFetchedMeta = '';
-    setModelDropdownOpen(false);
-    showAiModelsFeedback({});
+    invalidateModels();
     syncProviderMetaUi();
     syncAiCurrentModelPill();
     renderAiTestPlaceholder();
@@ -1015,6 +1023,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   });
 
   aiBaseUrl.addEventListener('input', () => {
+    invalidateModels();
     syncProviderMetaUi();
   });
   aiBaseUrl.addEventListener('change', () => {
@@ -1024,6 +1033,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   });
 
   aiApiKey.addEventListener('input', () => {
+    invalidateModels();
     if (!aiTestingConnection) renderAiTestPlaceholder();
   });
   aiApiKey.addEventListener('change', () => {
@@ -1098,6 +1108,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   });
 
   aiTransport.addEventListener('change', () => {
+    invalidateModels();
     persistAiSettings('已更新请求通道并保存');
   });
 
@@ -1117,10 +1128,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     aiBaseUrl.value = def.baseUrl;
     aiModel.value = def.model;
     aiTransport.value = 'auto';
-    aiFetchedModels = [];
-    aiFetchedMeta = '';
-    setModelDropdownOpen(false);
-    showAiModelsFeedback({});
+    invalidateModels();
     syncProviderMetaUi();
     syncAiCurrentModelPill();
     const res = kg.saveSettings({

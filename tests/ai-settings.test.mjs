@@ -733,3 +733,19 @@ test('网络异常不暴露密钥，短密钥响应也脱敏，已取消的 fetc
   const result = await fetchAiModels({ ...settings, transport: 'fetch' }, { signal: abort.signal, fetchFn: () => { called = true; } });
   assert.equal(result.aborted, true); assert.equal(called, false);
 });
+
+
+test('模型列表在配置变化后清空，迟到响应不能覆盖新配置', async () => {
+  let resolveFetch;
+  const h = createPanelHarness({ fetchFn: () => new Promise(resolve => { resolveFetch = resolve; }) });
+  try {
+    const { root, win, flush } = h;
+    const key = root.querySelector('[name="ai-api-key"]'); key.value = 'test-key'; key.dispatchEvent(new win.Event('input'));
+    const transport = root.querySelector('[name="ai-transport"]'); transport.value = 'fetch'; transport.dispatchEvent(new win.Event('change'));
+    const fetchBtn = root.querySelector('[data-action="ai-fetch-models"]'); fetchBtn.click(); await flush();
+    const url = root.querySelector('[name="ai-base-url"]'); url.value = 'https://other.example/v1'; url.dispatchEvent(new win.Event('input'));
+    resolveFetch({ status: 200, text: async () => JSON.stringify({ data: [{ id: 'old-model' }] }) }); await flush();
+    assert.equal(root.querySelector('[data-ai-model-dropdown]').hidden, true);
+    assert.doesNotMatch(root.querySelector('[data-ai-model-list]').textContent, /old-model/u);
+  } finally { h.close(); }
+});
