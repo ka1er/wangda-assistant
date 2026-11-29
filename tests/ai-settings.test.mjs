@@ -725,6 +725,10 @@ test('网络异常不暴露密钥，短密钥响应也脱敏，已取消的 fetc
   await assert.rejects(invokeAiChat({ settings, messages: [], gmRequest }), err => !err.message.includes(key));
   const http = await fetchAiModels(settings, { gmRequest: options => options.onload({ status: 401, responseText: JSON.stringify({ error: { message: key } }) }) });
   assert.ok(!JSON.stringify(http).includes(key));
+  const win = new JSDOM('', { url: 'https://example.com' }).window;
+  const storage = { get: () => undefined, set: (name, value) => { if (value === key) throw new Error(`failed ${key}`); } };
+  const saved = saveAiSettings(win, settings, { gmStorage: storage });
+  assert.equal(saved.ok, false); assert.ok(!saved.error.includes(key)); win.close();
   const abort = new AbortController(); abort.abort(); let called = false;
   const result = await fetchAiModels({ ...settings, transport: 'fetch' }, { signal: abort.signal, fetchFn: () => { called = true; } });
   assert.equal(result.aborted, true); assert.equal(called, false);

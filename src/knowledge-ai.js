@@ -199,7 +199,7 @@ export function saveAiSettings(win, input, options = {}) {
   }
   const keyRes = writeStoredAiApiKey(win, apiKey, options);
   if (!keyRes.ok) {
-    return { ok: false, error: keyRes.error || '写入 API Key 失败，请检查存储权限。' };
+    return { ok: false, error: '写入 API Key 失败，请检查存储权限。' };
   }
   return {
     ok: true,
