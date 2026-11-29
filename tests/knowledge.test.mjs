@@ -1899,17 +1899,15 @@ test('AI 导览入口惰性限流并发、缓存、失败不重试轰炸与异�
   }
 });
 
-test('UI 精简与设置收拢：首屏隐藏版本/诊断/AI配置，设置分 4 组支持恢复默认与浅深色主题，跨课确认缓存互不污染', async () => {
+test('UI 精简与设置收拢：首屏隐藏版本/诊断/AI配置，设置仅保留外观与诊断并支持浅深色主题，无挂课时段与自动静音项', async () => {
   const dom = new JSDOM('<body></body>', { url: 'https://wangda.chinamobile.com/#/home' });
   try {
     const win = dom.window;
-    const calls = [];
-    const state = { status: 'paused', message: '已暂停', unavailable: false, window: { start: '10:00', end: '22:00' }, tasks: [], activeTaskId: null, currentCourseId: null, currentSectionTitle: '', candidates: [], draft: null, problem: null };
+    const state = { status: 'paused', message: '已暂停', unavailable: false, tasks: [], activeTaskId: null, currentCourseId: null, currentSectionTitle: '', candidates: [], draft: null, problem: null };
     const controller = {
       getState: () => structuredClone(state),
       subscribe: () => () => {},
       diagnose: () => ({ kind: 'home' }),
-      setWindow: async w => { calls.push(['setWindow', w]); state.window = w; return true; },
     };
     const panel = createPanel(win, controller, '0.1.0-beta.16');
     panel.open();
@@ -1926,12 +1924,17 @@ test('UI 精简与设置收拢：首屏隐藏版本/诊断/AI配置，设置分 
     assert.ok(settingsPane.querySelector('[data-action="diagnose"]'), '页面诊断应收入设置分组内');
     assert.deepEqual(
       [...root.querySelectorAll('[data-settings-group]')].map(el => el.dataset.settingsGroup).sort(),
-      ['ai', 'appearance', 'diagnostics', 'study'],
+      ['ai', 'appearance', 'diagnostics'],
     );
+    assert.equal(root.querySelector('[name="mute"]'), null);
+    assert.equal(root.querySelector('[name="start"]'), null);
+    assert.equal(root.querySelector('[name="automatic"]'), null);
+    assert.equal(root.querySelector('[name="resumeOnReload"]'), null);
+    assert.doesNotMatch(root.textContent, /挂课/u);
     // Privacy notice inside AI settings preserved verbatim
     assert.equal(aiPane.querySelector('[data-ai-privacy]').textContent, WD_AI_PRIVACY_NOTICE);
 
-    // 2. Switching to Settings tab reveals study/appearance/diagnostics cleanly
+    // 2. Switching to Settings tab reveals appearance/diagnostics cleanly
     assert.equal(root.querySelector('[data-action="open-settings"]'), null, '首屏不应有重复的设置按钮');
     root.querySelector('[data-action="panel-tab-settings"]').click();
     assert.equal(settingsPane.hidden, false);
@@ -1941,14 +1944,7 @@ test('UI 精简与设置收拢：首屏隐藏版本/诊断/AI配置，设置分 
     assert.equal(host.dataset.theme, 'dark');
     assert.equal(win.localStorage.getItem('wangda-assistant.ui.theme'), 'dark');
 
-    // 4. Study window "恢复默认" resets to 09:00-24:00
-    root.querySelector('[data-action="reset-window"]').click();
-    for (let i = 0; i < 20; i += 1) await Promise.resolve();
-    assert.deepEqual(calls.at(-1), ['setWindow', { start: '09:00', end: '24:00' }]);
-    assert.equal(root.querySelector('[name="start"]').value, '09:00');
-    assert.equal(root.querySelector('[name="end"]').value, '24:00');
-
-    // 5. AI settings "恢复默认" resets provider/baseUrl/model while keeping API key intact; "清空 Key" clears it
+    // 4. AI settings "恢复默认" resets provider/baseUrl/model while keeping API key intact; "清空 Key" clears it
     root.querySelector('[name="ai-provider"]').value = 'custom';
     root.querySelector('[name="ai-base-url"]').value = 'https://relay.example.com/v1';
     root.querySelector('[name="ai-model"]').value = 'custom-model';
@@ -2143,7 +2139,7 @@ test('混合课程回退采集与批量 AI 导学：首节无字幕不误禁整�
     };
 
     const controller = {
-      getState: () => ({ status: 'paused', message: '', unavailable: false, window: { start: '09:00', end: '24:00' }, automation: { enabled: false, resumeOnReload: false, mute: true }, tasks: [], activeTaskId: null, currentCourseId: null, currentSectionTitle: '', candidates: [], draft: null, problem: null }),
+      getState: () => ({ status: 'paused', message: '', unavailable: false, tasks: [], activeTaskId: null, currentCourseId: null, currentSectionTitle: '', candidates: [], draft: null, problem: null }),
       subscribe: () => () => {},
       diagnose: () => ({ kind: 'course' }),
     };

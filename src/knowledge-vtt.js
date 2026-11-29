@@ -2526,7 +2526,7 @@ export async function collectCourseSubtitles({ win, pageWin = win, scope = 'cour
   };
 }
 
-export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queueRunning = false, unmute = false, autoMuteEnabled = false, expectedCourseId = null } = {}) {
+export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queueRunning = false, unmute = false, expectedCourseId = null } = {}) {
   const secNum = Number(seconds);
   if (!Number.isFinite(secNum) || secNum < 0) {
     return { ok: false, degraded: true, message: '无效的时间点，无法定位。' };
@@ -2559,7 +2559,7 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
         ok: false,
         notOnSection: true,
         degraded: true,
-        message: `当前播放器不在本课节，且自动学习运行中不自动切节；请暂停后切换到对应课节定位至 ${timeText}。`,
+        message: `当前播放器不在本课节，且连续学习进行中不自动切节；请暂停后切换到对应课节定位至 ${timeText}。`,
       };
     }
     if (typeof adapter?.selectSection === 'function' && adapter.selectSection(sectionId)) {
@@ -2580,15 +2580,7 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
   }
 
   const applyUnmuteIfRequested = () => {
-    if (!unmute) return { unmuted: false, muteProtected: false, suffix: '' };
-    // Never break silent hang-course state machine while auto queue is running with auto-mute enabled!
-    if (queueRunning && autoMuteEnabled) {
-      return {
-        unmuted: false,
-        muteProtected: true,
-        suffix: '；自动静音挂课运行中，为保护挂课策略已保持静音（如需听声请先暂停挂课或关闭自动静音）',
-      };
-    }
+    if (!unmute) return { unmuted: false, suffix: '' };
     let didUnmute = false;
     try {
       const vjs = resolveActiveVjsPlayer(pageWin, doc)?.player;
@@ -2612,8 +2604,8 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
       }
     } catch { /* ignore */ }
     return didUnmute
-      ? { unmuted: true, muteProtected: false, suffix: '并已开声' }
-      : { unmuted: false, muteProtected: false, suffix: '（未检测到可开声媒体，请手动取消静音）' };
+      ? { unmuted: true, suffix: '并已开声' }
+      : { unmuted: false, suffix: '（未检测到可开声媒体，请手动取消静音）' };
   };
 
   // 1. Platform native askbar event bus (verified in study.js: seekHighlightPoint -> study.player.seek)
@@ -2621,7 +2613,7 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
     if (typeof pageWin?.app?.askbar?.trigger === 'function') {
       pageWin.app.askbar.trigger('study.player.seek', secNum);
       const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'askbar', unmuted: audio.unmuted, muteProtected: audio.muteProtected, message: `已定位播放至 ${timeText}${audio.suffix}` };
+      return { ok: true, method: 'askbar', unmuted: audio.unmuted, message: `已定位播放至 ${timeText}${audio.suffix}` };
     }
   } catch { /* fall through */ }
 
@@ -2631,7 +2623,7 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
     if (vjs && typeof vjs.currentTime === 'function') {
       vjs.currentTime(secNum);
       const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'videojs', unmuted: audio.unmuted, muteProtected: audio.muteProtected, message: `已定位播放器至 ${timeText}${audio.suffix}` };
+      return { ok: true, method: 'videojs', unmuted: audio.unmuted, message: `已定位播放器至 ${timeText}${audio.suffix}` };
     }
   } catch { /* fall through */ }
 
@@ -2641,7 +2633,7 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
     if (media && Number.isFinite(media.duration || 0)) {
       media.currentTime = secNum;
       const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'html5-media', unmuted: audio.unmuted, muteProtected: audio.muteProtected, message: `已定位媒体至 ${timeText}${audio.suffix}` };
+      return { ok: true, method: 'html5-media', unmuted: audio.unmuted, message: `已定位媒体至 ${timeText}${audio.suffix}` };
     }
   } catch { /* fall through */ }
 

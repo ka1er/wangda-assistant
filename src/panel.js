@@ -406,12 +406,11 @@ export function createPanel(win, controller, version, knowledge = null) {
   const headerButtons = element('div', '', headline); headerButtons.className = 'row';
   const busy = new Set(); const editors = new Set(); let adding = false; let starting = false; let reordering = false; let draggedTaskId = null;
   let panelTab = 'queue';
-  let pendingRemoveId = null; let pendingRemoveTimer = null; let windowSavedTimer = null; let copyDiagTimer = null;
+  let pendingRemoveId = null; let pendingRemoveTimer = null; let copyDiagTimer = null;
   let latest = controller.getState();
   const clearRemoveConfirm = () => { if (pendingRemoveTimer !== null) { win.clearTimeout(pendingRemoveTimer); pendingRemoveTimer = null; } pendingRemoveId = null; };
   const clearTimers = () => {
     clearRemoveConfirm();
-    if (windowSavedTimer !== null) { win.clearTimeout(windowSavedTimer); windowSavedTimer = null; }
     if (copyDiagTimer !== null) { win.clearTimeout(copyDiagTimer); copyDiagTimer = null; }
   };
   const button = (action, text, parent, handler, edit = true) => {
@@ -453,7 +452,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   const closeUiError = element('button', '×', uiErrorBox); closeUiError.type = 'button'; closeUiError.className = 'ghost'; closeUiError.setAttribute('aria-label', '关闭提示');
   closeUiError.addEventListener('click', () => { uiErrorBox.hidden = true; uiErrorText.textContent = ''; });
   const showUiError = text => { uiErrorText.textContent = text; uiErrorBox.hidden = false; body.scrollTop = 0; };
-  const isRunning = state => ['running', 'preparing', 'waiting'].includes(state.status) || state.phase === 'resuming';
+  const isRunning = state => ['running', 'preparing'].includes(state.status);
   const runButton = button('run-toggle', '开始', headerButtons, () => isRunning(controller.getState()) ? controller.pause() : startQueue(), false);
   const toggle = button('toggle', '展开', headerButtons, () => setOpen(body.hidden), false); toggle.setAttribute('aria-expanded', 'false');
   const playGesture = button('play-current', '播放当前课节', header, event => controller.playFromGesture(event), false);
@@ -524,59 +523,11 @@ export function createPanel(win, controller, version, knowledge = null) {
   // Tab 3 Pane: AI 配置 (独立一屏，默认只显 4 项，Base URL 与请求通道收进高级选项)
   const aiPane = element('div', '', body); aiPane.className = 'panel-pane'; aiPane.dataset.panelPane = 'ai'; aiPane.hidden = true;
 
-  // Tab 3 Pane: 设置 (挂课规则 + 外观主题 + 诊断与版本)
+  // Tab 4 Pane: 设置 (外观主题 + 诊断与版本)
   const settingsPane = element('div', '', body); settingsPane.className = 'panel-pane'; settingsPane.dataset.panelPane = 'settings'; settingsPane.dataset.settings = ''; settingsPane.hidden = true;
   const settingsSheet = element('div', '', settingsPane); settingsSheet.className = 'settings-sheet';
-  const runningEditHint = element('p', '运行中仅可查看，暂停后可修改。', settingsSheet); runningEditHint.className = 'settings-lock-note'; runningEditHint.hidden = true;
 
-  // Group 1: 挂课与学习
-  const windowGroup = element('div', '', settingsSheet); windowGroup.className = 'settings-group'; windowGroup.dataset.settingsGroup = 'study';
-  const windowHeadRow = element('div', '', windowGroup); windowHeadRow.className = 'settings-head-row';
-  element('p', '挂课与时段（北京时间）', windowHeadRow).className = 'settings-title';
-  const settingsSummary = element('span', '09:00–24:00', windowHeadRow); settingsSummary.className = 'settings-sub-summary'; settingsSummary.dataset.settingsSummary = '';
-  const windowRow = element('div', '', windowGroup); windowRow.className = 'row';
-  const fields = { start: labelInput('开始时间', 'start', windowRow), end: labelInput('结束时间', 'end', windowRow) };
-  fields.start.placeholder = '09:00'; fields.end.placeholder = '24:00';
-  const dirty = new Set(); for (const [name, field] of Object.entries(fields)) field.addEventListener('input', () => dirty.add(name));
-  const windowActions = element('div', '', windowGroup); windowActions.className = 'buttons';
-  const saveWindowButton = button('save-window', '保存', windowActions, async () => {
-    if (await saveWindow()) {
-      saveWindowButton.textContent = '已保存';
-      if (windowSavedTimer !== null) win.clearTimeout(windowSavedTimer);
-      windowSavedTimer = win.setTimeout(() => { windowSavedTimer = null; saveWindowButton.textContent = '保存'; }, 2000);
-    }
-  });
-  saveWindowButton.className = 'primary';
-  const resetWindowButton = button('reset-window', '恢复默认', windowActions, async () => {
-    fields.start.value = '09:00';
-    fields.end.value = '24:00';
-    dirty.clear();
-    if (await controller.setWindow({ start: '09:00', end: '24:00' })) {
-      resetWindowButton.textContent = '已恢复';
-      if (windowSavedTimer !== null) win.clearTimeout(windowSavedTimer);
-      windowSavedTimer = win.setTimeout(() => { windowSavedTimer = null; resetWindowButton.textContent = '恢复默认'; }, 2000);
-    }
-  });
-  resetWindowButton.className = 'ghost';
-  function automaticInput(name, caption, parent) {
-    const label = element('label', '', parent); label.className = 'check-row';
-    const input = element('input', '', label); input.type = 'checkbox'; input.name = name; editors.add(input);
-    element('span', caption, label);
-    input.addEventListener('change', async () => {
-      if (input.disabled) return;
-      busy.add(input); input.disabled = true;
-      try { await controller.setAutomation({ enabled: automatic.checked, resumeOnReload: automatic.checked && resumeOnReload.checked, mute: mute.checked }); }
-      catch { showUiError('自动设置保存失败，请重试。'); }
-      finally { busy.delete(input); render(controller.getState()); }
-    }); return input;
-  }
-  const mute = automaticInput('mute', '自动静音课程', windowGroup);
-  mute.title = '开启期间持续静音；需要声音时请暂停后关闭。';
-  const automatic = automaticInput('automatic', '异常自动重试并跳过人工课', windowGroup);
-  const resumeOnReload = automaticInput('resumeOnReload', '刷新页面后自动恢复队列', windowGroup);
-  const autoHint = element('small', '需保持页面打开；手动暂停将停止续学。', windowGroup); autoHint.className = 'muted'; autoHint.hidden = true;
-
-  // Group 2: 外观（分段单选条，一键切换）
+  // Group 1: 外观（分段单选条，一键切换）
   const themeGroup = element('div', '', settingsSheet); themeGroup.className = 'settings-group'; themeGroup.dataset.settingsGroup = 'appearance';
   element('p', '外观主题', themeGroup).className = 'settings-title';
   const themeSeg = element('div', '', themeGroup); themeSeg.className = 'theme-seg'; themeSeg.dataset.themeSeg = ''; themeSeg.setAttribute('role', 'group'); themeSeg.setAttribute('aria-label', '界面主题');
@@ -3163,22 +3114,22 @@ export function createPanel(win, controller, version, knowledge = null) {
   };
   const eligible = task => task.courses.filter(course => course.selected && (task.scope === 'all' || course.required));
   const isDone = (task, id) => Boolean(task?.done.includes(id) && !task.recheck?.includes(id));
-  const counts = task => { const selected = eligible(task); return { selected: selected.length, done: selected.filter(course => isDone(task, course.id)).length, skipped: selected.filter(course => task.skipped.includes(course.id)).length, deferred: task.deferred?.length || 0 }; };
+  const counts = task => { const selected = eligible(task); return { selected: selected.length, done: selected.filter(course => isDone(task, course.id)).length, skipped: selected.filter(course => task.skipped.includes(course.id)).length }; };
   const completeTask = isTaskComplete;
   const currentTask = (task, state = latest) => {
     if (!task?.subject || task.id !== state.activeTaskId || completeTask(task) || ['complete', 'preparing'].includes(state.status)) return false;
     const selected = eligible(task);
-    return Boolean(selected.length && (state.currentCourseId ? selected.some(course => course.id === state.currentCourseId && (state.status === 'running' || !isDone(task, course.id)) && !task.skipped.includes(course.id) && !task.deferred?.some(entry => entry.courseId === course.id)) : ['running', 'waiting'].includes(state.status) || state.phase === 'resuming'));
+    return Boolean(selected.length && (state.currentCourseId ? selected.some(course => course.id === state.currentCourseId && (state.status === 'running' || !isDone(task, course.id)) && !task.skipped.includes(course.id)) : state.status === 'running'));
   };
   const sortableTasks = () => latest.tasks.filter(task => !completeTask(task));
-  const phaseLabels = { paused: '已暂停', preparing: '正在准备', running: '学习中', complete: '已完成', retrying: '正在重试', waiting: '等待学习时段', offline: '等待网络', resuming: '正在恢复', confirming: '等待平台确认' };
+  const phaseLabels = { paused: '已暂停', preparing: '正在准备', running: '学习中', complete: '已完成', confirming: '等待平台确认' };
   const phaseLabel = state => phaseLabels[state.phase || state.status] || '等待确认';
   const playbackFor = (item, courseId) => {
     const value = latest.currentPlayback;
-    return currentTask(item) && latest.status === 'running' && !['retrying', 'offline', 'resuming'].includes(latest.phase) && value?.taskId === item.id && value.courseId === courseId ? value : null;
+    return currentTask(item) && latest.status === 'running' && value?.taskId === item.id && value.courseId === courseId ? value : null;
   };
   const executionLabel = (item, courseId = latest.currentCourseId) => {
-    if (latest.status !== 'running' || ['retrying', 'offline', 'resuming'].includes(latest.phase)) return latest.status === 'paused' ? '当前' : phaseLabel(latest);
+    if (latest.status !== 'running') return latest.status === 'paused' ? '当前' : phaseLabel(latest);
     if (isDone(item, courseId)) return '正在切换课程';
     const playback = playbackFor(item, courseId);
     if (playback) return playback.ended ? '等待平台确认完成' : playback.paused ? '正在准备播放' : '正在播放';
@@ -3188,32 +3139,25 @@ export function createPanel(win, controller, version, knowledge = null) {
   const playbackText = value => Number.isFinite(value?.currentTime) && Number.isFinite(value?.duration) && value.currentTime >= 0 && value.duration > 0 ? `${clock(Math.min(value.currentTime, value.duration))} / ${clock(value.duration)}` : '';
   const quietMessages = new Set([
     '已暂停', '已完成', '执行中', '学习中',
-    '已暂停，确认配置和课程后点击开始。', '已暂停，继续学习需手动点击开始。',
+    '已暂停，确认课程后点击开始。', '已暂停，确认配置和课程后点击开始。', '已暂停，继续学习需手动点击开始。',
     '正在按平台课节状态连续学习。', '等待平台确认当前课节完成。',
-    '所选课程已全部完成。', '已进入学习时段，正在继续队列。', '正在重新进入课程。',
+    '所选课程已全部完成。',
     '已读取待添加清单，请核对课程勾选后添加。',
     '请点击确认要学习的专题。', '请点击确认要学习的专区。',
     '有待学课程，请手动点击开始继续。',
   ]);
-  const saveWindow = async () => {
-    const next = { start: fields.start.value.trim(), end: fields.end.value.trim() };
-    if (JSON.stringify(next) !== JSON.stringify(controller.getState().window) && !await controller.setWindow(next)) return false;
-    dirty.clear(); return true;
-  };
-  const hasRunHistory = state => Boolean(state.currentCourseId) || state.tasks.some(item => item.current || item.done.length || item.skipped.length || item.deferred?.length);
+  const hasRunHistory = state => Boolean(state.currentCourseId) || state.tasks.some(item => item.current || item.done.length || item.skipped.length);
   const startQueue = async () => {
     if (starting) return;
     starting = true; render(controller.getState());
     const continuing = hasRunHistory(controller.getState());
     try {
-      if (await saveWindow()) {
-        if (continuing) await controller.start(null, 'panel-continue');
-        else await controller.start();
-      }
+      if (continuing) await controller.start(null, 'panel-continue');
+      else await controller.start();
     }
     finally { starting = false; render(controller.getState()); }
   };
-  const canSort = () => !reordering && !starting && !latest.unavailable && latest.status !== 'preparing' && latest.phase !== 'resuming';
+  const canSort = () => !reordering && !starting && !latest.unavailable && latest.status !== 'preparing';
   const moveDisplayedTask = async (id, index) => {
     if (!canSort()) return;
     reordering = true; render(controller.getState());
@@ -3303,26 +3247,25 @@ export function createPanel(win, controller, version, knowledge = null) {
       const recheck = item?.recheck?.includes(course.id);
       const current = item && currentTask(item) && latest.currentCourseId === course.id && !isDone(item, course.id);
       const done = !current && !recheck && (isDone(item, course.id) || course.status === 'completed'); const skipped = item?.skipped.includes(course.id);
-      const deferred = item?.deferred?.find(entry => entry.courseId === course.id);
-      const status = deferred ? `待处理：${deferred.reason.replace(/[。.]$/u, '')}` : skipped ? '已跳过' : current ? (latest.status === 'paused' ? '当前课程' : executionLabel(item, course.id)) : recheck ? '待复查课节' : isDone(item, course.id) ? '已完成' : ({ completed: '已完成', learning: '学习中', 'not-started': '未开始', unknown: '待确认' }[course.status] || '待确认');
-      row.label.dataset.state = current ? 'active' : deferred || skipped ? 'attention' : done ? 'completed' : 'pending';
+      const status = skipped ? '已跳过' : current ? (latest.status === 'paused' ? '当前课程' : executionLabel(item, course.id)) : recheck ? '待复查课节' : isDone(item, course.id) ? '已完成' : ({ completed: '已完成', learning: '学习中', 'not-started': '未开始', unknown: '待确认' }[course.status] || '待确认');
+      row.label.dataset.state = current ? 'active' : skipped ? 'attention' : done ? 'completed' : 'pending';
       const playback = current ? playbackFor(item, course.id) : null; const timeText = playbackText(playback);
       row.time.textContent = timeText; row.time.hidden = !timeText; row.playback.hidden = !timeText;
       row.playback.max = timeText ? playback.duration : 1; row.playback.value = timeText ? Math.min(playback.currentTime, playback.duration) : 0;
       row.caption.textContent = course.title; row.caption.title = course.title;
       const reqTag = course.required ? '必修' : '选修';
-      row.meta.textContent = deferred ? `${reqTag} · ${status}` : `${status} · ${reqTag}`; row.input.checked = course.selected;
+      row.meta.textContent = `${status} · ${reqTag}`; row.input.checked = course.selected;
       row.section.textContent = current && latest.currentSectionTitle ? `课节 · ${latest.currentSectionTitle}` : ''; row.section.title = latest.currentSectionTitle || ''; row.section.hidden = !row.section.textContent;
-      row.input.disabled = latest.unavailable || ['running', 'preparing', 'waiting'].includes(latest.status) || Boolean(item?.scope === 'required' && !course.required);
+      row.input.disabled = latest.unavailable || ['running', 'preparing'].includes(latest.status) || Boolean(item?.scope === 'required' && !course.required);
       row.input.dataset.legacyDisabled = String(Boolean(item?.scope === 'required' && !course.required));
-      if (row.retry) row.retry.hidden = !skipped && !deferred;
+      if (row.retry) row.retry.hidden = !skipped;
       if (row.guideBadge) {
         const liveCid = getLiveCourseId();
         updateCourseGuideBadge(row.guideBadge, course.id, { isLive: Boolean((liveCid && String(liveCid) === String(course.id)) || current) });
       }
-      const container = done && !skipped && !deferred ? view.completeList : view.pending;
+      const container = done && !skipped ? view.completeList : view.pending;
       if (row.label.parentNode !== container) container.append(row.label);
-      if (done && !skipped && !deferred) completedCount += 1;
+      if (done && !skipped) completedCount += 1;
       row.label.hidden = Boolean(query && !course.title.toLocaleLowerCase().includes(query));
       const isSelected = Boolean(course.selected && (item?.scope !== 'required' || course.required));
       if (isSelected) { selectedCount += 1; if (row.label.hidden) hiddenSelectedCount += 1; }
@@ -3415,7 +3358,7 @@ export function createPanel(win, controller, version, knowledge = null) {
       view.remove.textContent = confirmingRemove ? '确认移出？' : '移出队列';
       view.remove.className = confirmingRemove ? 'danger danger-confirm' : 'danger';
       const total = counts(item);
-      const issues = [['待处理', total.deferred], ['跳过', item.skipped.length], ['待复查', item.recheck?.length || 0]].filter(([, count]) => count).map(([name, count]) => `${name} ${count}`);
+      const issues = [['跳过', item.skipped.length], ['待复查', item.recheck?.length || 0]].filter(([, count]) => count).map(([name, count]) => `${name} ${count}`);
       view.article.dataset.state = current ? 'active' : completed ? 'completed' : issues.length ? 'attention' : 'pending';
       const prioPrefix = !completed && sortable.length >= 2 ? `优先级 ${priorityIndex + 1} · ` : '';
       if (!item.subject) view.summary.textContent = '尚未读取专区，请移出后重新添加';
@@ -3446,8 +3389,8 @@ export function createPanel(win, controller, version, knowledge = null) {
     latest = state;
     const running = isRunning(state);
     const active = state.tasks.find(item => item.id === state.activeTaskId);
-    const all = state.tasks.reduce((sum, task) => { const c = counts(task); return { done: sum.done + c.done, selected: sum.selected + c.selected, deferred: sum.deferred + c.deferred }; }, { done: 0, selected: 0, deferred: 0 });
-    progress.textContent = `${phaseLabels[state.phase || state.status] || state.status} · 总完成 ${all.done}/${all.selected} 门${all.deferred ? ` · 待处理 ${all.deferred}` : ''}`;
+    const all = state.tasks.reduce((sum, task) => { const c = counts(task); return { done: sum.done + c.done, selected: sum.selected + c.selected }; }, { done: 0, selected: 0 });
+    progress.textContent = `${phaseLabels[state.phase || state.status] || state.status} · 总完成 ${all.done}/${all.selected} 门`;
     compact.textContent = active?.courses.find(course => course.id === state.currentCourseId)?.title || ''; compact.title = compact.textContent; compact.hidden = !body.hidden || !compact.textContent;
     compactTime.textContent = active ? playbackText(playbackFor(active, state.currentCourseId)) : ''; compactTime.hidden = !body.hidden || !compactTime.textContent;
     const rawNotice = quietMessages.has(state.message) ? '' : String(state.message || '').replace(/有待学课程，请手动点击开始继续。$/u, '').trim();
@@ -3465,19 +3408,13 @@ export function createPanel(win, controller, version, knowledge = null) {
     shell.dataset.collapsed = String(body.hidden);
     if (adding && panelTab !== 'queue') setPanelTab('queue');
     empty.hidden = state.tasks.length > 0;
-    for (const [name, field] of Object.entries(fields)) if (!dirty.has(name) && root.activeElement !== field) field.value = state.window[name];
     updateTasks(state);
     const signature = JSON.stringify(state.candidates);
     if (candidateSignature !== signature) { candidateSignature = signature; for (const control of candidates.querySelectorAll('button')) editors.delete(control); candidates.replaceChildren(); if (state.candidates.length) element('p', '选择要添加的专区：', candidates); for (const item of state.candidates) { const candidate = button(`candidate-${item.id}`, item.title, candidates, () => controller.chooseCandidate(item.id)); candidate.className = 'candidate'; } }
     candidates.hidden = !adding || Boolean(state.draft) || running || !state.candidates.length;
     if (state.draft) { draftTitle.textContent = state.draft.subject.title; updateCourses(draftCourses, state.draft.courses); }
     for (const control of editors) control.disabled = running || state.unavailable || control.dataset.legacyDisabled === 'true';
-    automatic.checked = state.automation?.enabled === true; resumeOnReload.checked = state.automation?.resumeOnReload === true; mute.checked = state.automation?.mute !== false;
-    resumeOnReload.disabled ||= !automatic.checked;
-    autoHint.hidden = !automatic.checked;
-    runningEditHint.hidden = !running;
-    settingsSummary.textContent = `${state.window.start}–${state.window.end}${automatic.checked ? ' · 自动' : ''}${mute.checked ? ' · 已静音' : ''}`;
-    shell.dataset.status = state.problem || state.phase === 'retrying' || state.phase === 'offline' ? 'attention' : running ? 'running' : 'idle';
+    shell.dataset.status = state.problem ? 'attention' : running ? 'running' : 'idle';
     for (const control of problemActions.querySelectorAll('button')) if (control !== leaveLearningButton) control.disabled ||= adding;
     const showLeave = !running && !adding && Boolean(state.onOwnedLearningPage);
     if (showLeave) {
@@ -3488,13 +3425,13 @@ export function createPanel(win, controller, version, knowledge = null) {
     leaveLearningButton.disabled = !showLeave || state.unavailable;
     leaveBar.hidden = !showLeave || Boolean(state.problem);
     if (running || state.unavailable) clearRemoveConfirm();
-    const hasPending = state.tasks.some(item => item.subject && eligible(item).some(course => !isDone(item, course.id) && !item.skipped.includes(course.id) && !item.deferred?.some(entry => entry.courseId === course.id)));
+    const hasPending = state.tasks.some(item => item.subject && eligible(item).some(course => !isDone(item, course.id) && !item.skipped.includes(course.id)));
     const cannotStart = starting || state.unavailable || adding || Boolean(state.draft) || !hasPending;
     const hasStarted = hasRunHistory(state);
     const completedCount = state.tasks.filter(item => completeTask(item) && !(running && item.id === state.activeTaskId)).length;
     clearCompleted.textContent = `清除已完成（${completedCount}）`;
     clearCompleted.hidden = !completedCount;
-    clearCompleted.disabled = !completedCount || state.unavailable || state.status === 'preparing' || state.phase === 'resuming';
+    clearCompleted.disabled = !completedCount || state.unavailable || state.status === 'preparing';
     addButton.className = state.tasks.length === 0 ? 'primary' : '';
     addButton.title = running ? '暂停后可添加专区' : '';
     runButton.textContent = running ? '暂停' : state.status === 'complete' ? '已完成' : hasStarted ? '继续' : '开始';

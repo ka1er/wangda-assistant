@@ -922,31 +922,13 @@ export function createAdapter(win) {
       return true;
     },
     pauseMedia,
-    watchCurrentMedia(check) {
-      let active = true;
-      const changed = event => { if (active && event.target?.matches?.('video,audio')) check(); };
-      const events = ['loadstart', 'loadedmetadata', 'play', 'playing', 'volumechange'];
-      for (const type of events) win.document.addEventListener(type, changed, true);
-      const observer = typeof win.MutationObserver === 'function' ? new win.MutationObserver(records => {
-        if (active && records.some(record => [...record.addedNodes].some(node => node.matches?.('video,audio') || node.querySelector?.('video,audio')))) check();
-      }) : null;
-      observer?.observe(win.document.documentElement, { childList: true, subtree: true });
-      return () => { active = false; observer?.disconnect(); for (const type of events) win.document.removeEventListener(type, changed, true); };
-    },
-    muteCurrentMedia(course, runId) {
-      const page = read(); const active = page.sections.find(section => section.id === page.activeSectionId);
-      if (!runId || page.kind !== 'course' || page.courseId !== course?.id || page.route !== course.route || page.relearn?.manualRequired || !active || active.courseId !== course.id || ![5, 6].includes(active.type) || page.issues.some(issue => !issue.includes('未识别本页媒体播放器'))) return false;
-      const resolved = wdAdapterResolveMedia(win.document, page);
-      if (resolved.status !== 'resolved') return false;
-      try { if (!resolved.target.muted) resolved.target.muted = true; return true; } catch { return false; }
-    },
     leaveLearning(subjectRoute) {
       if (read().kind !== 'course') return false;
       pauseMedia();
       if (!navigate(subjectRoute, 'subject')) navigate('#/home', 'home');
       return true;
     },
-    async playCurrentMedia(mute = true, expected = null) {
+    async playCurrentMedia(expected = null) {
       const page = read();
       if (page.kind !== 'course') return false;
       if (expected && (page.route !== expected.route || page.activeSectionId !== expected.sectionId
@@ -964,7 +946,6 @@ export function createAdapter(win) {
       try {
         let pendingPlay;
         try {
-          if (mute) media.muted = true;
           pendingPlay = markMediaCommand(media, 'play', () => media.play(), playback);
         } finally {
           expected?.onCall?.({ ...playback, pausedAfter: media.paused, visibilityAfter: visibility(), mutedAfter: media.muted });

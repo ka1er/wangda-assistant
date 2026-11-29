@@ -91,22 +91,7 @@ for (const [layout, label, count, status] of [['grid', '图卡', 13, 'unknown'],
   });
 }
 
-test('目标课程已自动播放时开始即静音，平台更换播放器后继续静音', async () => {
-  const f=setup();f.subject('s',[['a','未开始',true]]);await f.collect();f.w.location.hash='#/study/course/detail/subject-course/a/6/s';f.course('a',true);const first=f.w.document.querySelector('video');first.volume=.4;
-  await f.c.start();assert.equal(first.muted,true);assert.equal(first.volume,.4);first.muted=false;await f.c.tick();assert.equal(first.muted,true);
-  f.course('a',true);const next=f.w.document.querySelector('video');await f.c.tick();assert.equal(next.muted,true);assert.equal(f.c.getState().tasks[0].done.length,0);f.close();
-});
-
-test('原生媒体普通暂停自动原地恢复，保持静音和音量，助手暂停后不恢复', async () => {
-  const f=setup();f.subject('s',[['a','未开始',true]]);await f.collect();f.w.location.hash='#/study/course/detail/subject-course/a/6/s';f.course('a',true);
-  const previous=f.w.document.querySelector('video'),media=f.w.document.createElement('video');previous.replaceWith(media);let paused=false,plays=0;
-  Object.defineProperty(media,'paused',{get:()=>paused});media.play=async()=>{plays++;paused=false;};media.pause=()=>{paused=true;};media.volume=.4;
-  await f.c.start();await f.c.tick();assert.equal(media.muted,true);media.muted=false;paused=true;await f.c.tick();await f.elapse(1000);assert.equal(plays,0);await f.elapse(1000);await f.c.tick();
-  assert.equal(plays,1);assert.equal(paused,false);assert.equal(media.muted,true);assert.equal(media.volume,.4);assert.match(f.w.location.hash,/subject-course\/a\/6\/s$/u);assert.equal(f.c.getState().status,'running');assert.deepEqual(f.c.getState().tasks[0].done,[]);
-  await f.click('run-toggle');await f.elapse(4000);assert.equal(f.c.getState().status,'paused');assert.equal(plays,1);assert.equal(paused,true);f.close();
-});
-
-test('后台原生暂停只尝试一次，计时跳跃不耗失败预算，切回后可复制推进证据', async () => {
+test('前台播放保留原声音与音量设置，切到后台隐藏时不自动续播，助手暂停后不恢复', async () => {
   const f = setup();
   try {
     let visibility = 'visible', paused = false, plays = 0, copied = '', denyClipboard = false;
@@ -121,71 +106,54 @@ test('后台原生暂停只尝试一次，计时跳跃不耗失败预算，切�
     f.course('a', true);
     const media = f.w.document.createElement('video');
     f.w.document.querySelector('video').replaceWith(media);
-    Object.defineProperties(media, {
-      paused: { get: () => paused },
-      readyState: { value: 4 },
-    });
+    Object.defineProperties(media, { paused: { get: () => paused }, readyState: { value: 4 } });
+    media.muted = false;
+    media.volume = 0.4;
     media.currentTime = 10;
-    media.play = async () => {
-      plays++;
-      if (plays === 1) throw new f.w.DOMException('synthetic secret detail', 'NotAllowedError');
-      paused = false;
-    };
+    media.play = async () => { plays++; paused = false; };
+    media.pause = () => { paused = true; };
+
     assert.equal(f.c.getPlaybackLogText(), '');
     f.panel.open();
     f.root.querySelector('[name="playback-log"]').closest('details').open = true;
     await f.change('[name="playback-log"]', true);
+
     await f.c.start();
     await f.c.tick();
+    assert.equal(media.muted, false, '不得强制静音');
+    assert.equal(media.volume, 0.4);
 
+    // Hidden tab: never auto-resumes playback while hidden!
     visibility = 'hidden';
     f.w.document.dispatchEvent(new f.w.Event('visibilitychange'));
     paused = true;
     media.dispatchEvent(new f.w.Event('pause'));
-    assert.equal(plays, 1);
     await f.advance(61000);
-    await f.advance(60000);
-    assert.equal(plays, 1);
+    await f.elapse(5000);
+    assert.equal(plays, 0, '后台标签页隐藏期间不得自动发起或恢复播放');
     assert.equal(f.c.getState().status, 'running');
-    assert.doesNotMatch(f.c.getPlaybackLogText(), /"event":"failure-count"/u);
 
+    // Return to foreground: normal pause grace resumes cleanly without muting
     visibility = 'visible';
     f.w.document.dispatchEvent(new f.w.Event('visibilitychange'));
-    await f.elapse(7000);
+    await f.elapse(1000);
+    assert.equal(plays, 0);
+    await f.elapse(1000);
+    await f.c.tick();
     assert.equal(plays, 1);
-    assert.doesNotMatch(f.c.getPlaybackLogText(), /"outcome":"failed"/u);
-    paused = false; // The playback control can still resume the same player.
-    media.currentTime = 11;
-    await f.elapse(1000);
-    const successfulRecoveries = () => f.c.getPlaybackLogText().match(/"outcome":"progress"/gu)?.length || 0;
-    assert.equal(successfulRecoveries(), 1);
-
-    visibility = 'hidden';
-    f.w.document.dispatchEvent(new f.w.Event('visibilitychange'));
-    paused = true;
-    media.dispatchEvent(new f.w.Event('pause'));
-    await f.elapse(1000);
-    assert.equal(plays, 2);
     assert.equal(paused, false);
-    assert.equal(media.muted, true);
-    assert.equal(successfulRecoveries(), 1);
+    assert.equal(media.muted, false);
+    assert.equal(media.volume, 0.4);
     media.currentTime = 12;
-    await f.advance(60000);
-    assert.equal(f.c.getState().status, 'running');
-    assert.match(f.w.location.hash, /subject-course\/a\/6\/s$/u);
+    await f.elapse(1000);
 
     await f.change('[name="playback-log"]', false);
     await f.click('copy-playback-log');
     const rows = copied.split('\n').slice(1).map(line => JSON.parse(line));
-    assert.equal(rows.filter(row => row.event === 'play-attempt' && row.visibility === 'hidden').length, 2);
+    assert.equal(rows.filter(row => row.event === 'play-attempt' && row.visibility === 'hidden').length, 0);
     assert.ok(rows.some(row => row.event === 'visibility' && row.visibility === 'visible'));
-    assert.ok(rows.some(row => row.event === 'pause-detected' && row.paused && row.currentTime === 10 && row.readyState === 4));
-    assert.ok(rows.some(row => row.event === 'play-result' && row.nativeError === 'NotAllowedError'));
     assert.ok(rows.some(row => row.event === 'recovery-result' && row.outcome === 'progress' && row.currentTime === 12));
-    assert.ok(rows.some(row => row.event === 'tick-gap' && row.gapMs === 61000));
-    assert.equal(rows.filter(row => row.event === 'failure-count').length, 0);
-    assert.doesNotMatch(copied, /subject-course|synthetic secret detail|正式专区/u);
-    assert.equal(f.c.getPlaybackLogText(), copied);
+    assert.doesNotMatch(copied, /subject-course|正式专区/u);
     const diagnostics = f.root.querySelector('[name="playback-log"]').closest('details');
     assert.match(diagnostics.textContent, /诊断日志已复制/u);
     denyClipboard = true;
@@ -194,16 +162,22 @@ test('后台原生暂停只尝试一次，计时跳跃不耗失败预算，切�
     assert.equal(logText.value, copied);
     assert.equal(logText.selectionEnd, copied.length);
     assert.match(diagnostics.textContent, /日志已选中/u);
+
+    await f.click('run-toggle');
+    await f.elapse(4000);
+    assert.equal(f.c.getState().status, 'paused');
+    assert.equal(plays, 1);
+    assert.equal(paused, true);
   } finally { f.close(); }
 });
-test('继续进入课程后等待课节和媒体源，首次播放失败也在课程页内重试', async () => {
+
+test('继续进入课程后等待课节和媒体源，播放失败时直接暂停并保留课程页供人工处理', async () => {
   const f = setup();
   try {
     const subjectRoute = '#/study/subject/detail/s';
     const courseRoute = '#/study/course/detail/subject-course/a/6/s';
     f.subject('s', [['a', '未开始', true]]);
     await f.collect();
-    await f.c.setAutomation({ enabled: true, resumeOnReload: false });
     f.w.location.hash = courseRoute;
     f.course('a', true);
     await f.c.start();
@@ -222,7 +196,7 @@ test('继续进入课程后等待课节和媒体源，首次播放失败也在�
     await f.click('run-toggle');
     await f.c.tick();
     assert.equal(f.w.location.hash, courseRoute);
-    await f.elapse(2000); // The hash has changed but the subject catalog is still mounted.
+    await f.elapse(2000);
     assert.equal(f.a.read().sectionListReady, false);
     assert.deepEqual(navigation, ['openCourse']);
 
@@ -245,7 +219,6 @@ test('继续进入课程后等待课节和媒体源，首次播放失败也在�
 
     media.preload = 'none';
     media.src = '/synthetic-media.mp4';
-    assert.equal(media.readyState, media.HAVE_NOTHING);
     assert.equal(f.a.read().mediaReady, true);
     await f.elapse(1000);
     const playCurrent = f.root.querySelector('[data-action="play-current"]');
@@ -255,23 +228,21 @@ test('继续进入课程后等待课节和媒体源，首次播放失败也在�
     assert.equal(plays, 0);
     assert.equal(f.c.playFromGesture({ isTrusted: true }), true);
     assert.equal(plays, 1);
-    assert.equal(f.c.getState().phase, 'running');
     await f.elapse(8000);
-    assert.equal(f.c.getState().phase, 'retrying');
-    assert.match(f.c.getState().message, /1\/3/u);
-    assert.equal(f.w.location.hash, courseRoute);
-    await f.elapse(5000);
-    assert.equal(plays, 1);
-    assert.equal(playCurrent.hidden, false);
-    assert.equal(f.c.playFromGesture({ isTrusted: true }), true);
-    assert.equal(plays, 2);
-    media.currentTime = 1;
-    await f.elapse(1000);
-    assert.equal(f.c.getState().phase, 'running');
-    assert.equal(f.c.getState().currentPlayback.paused, false);
+    // On failure, immediately pauses on the course page for manual confirmation (no unattended auto-retry loop)
+    assert.equal(f.c.getState().status, 'paused');
+    assert.equal(f.c.getState().problem?.courseId, 'a');
     assert.equal(f.w.location.hash, courseRoute);
     assert.deepEqual(navigation, ['openCourse']);
-    assert.deepEqual(f.c.getState().tasks[0].deferred, []);
+
+    // Manual playback on the page clears problem cleanly
+    paused = false;
+    media.dispatchEvent(new f.w.Event('play'));
+    media.currentTime = 1;
+    media.dispatchEvent(new f.w.Event('timeupdate'));
+    for (let i = 0; i < 40; i++) await Promise.resolve();
+    assert.equal(f.c.getState().problem, null);
+    assert.match(f.c.getState().message, /播放器已恢复播放/u);
   } finally { f.close(); }
 });
 
@@ -280,7 +251,6 @@ test('课程加载中回到来源专区时暂停，保留课程并且不再导�
   try {
     f.subject('s', [['a', '未开始', true]]);
     await f.collect();
-    await f.c.setAutomation({ enabled: true, resumeOnReload: false });
     const navigation = [];
     for (const name of ['openCourse', 'leaveLearning']) {
       const original = f.a[name];
@@ -296,74 +266,14 @@ test('课程加载中回到来源专区时暂停，保留课程并且不再导�
     await f.elapse(32000);
     assert.equal(f.w.location.hash, '#/study/subject/detail/s');
     assert.deepEqual(navigation, ['openCourse']);
-    assert.deepEqual(f.c.getState().tasks[0].deferred, []);
   } finally { f.close(); }
 });
 
-test('播放器持续拒绝时只原地重试三次，暂存原因并保留课程页', async () => {
-  const f = setup();
-  try {
-    f.subject('s', [['a', '未开始', true]]);
-    await f.collect();
-    await f.c.setAutomation({ enabled: true, resumeOnReload: false });
-    await f.c.start();
-    await f.c.tick();
-    const courseRoute = '#/study/course/detail/subject-course/a/6/s';
-    f.course('a', true);
-    const media = f.w.document.createElement('video');
-    f.w.document.querySelector('video').replaceWith(media);
-    media.src = '/synthetic-media.mp4';
-    let paused = true;
-    Object.defineProperty(media, 'paused', { get: () => paused });
-    media.pause = () => { paused = true; };
-    let plays = 0;
-    media.play = async () => { plays++; throw new f.w.DOMException('fixture: player interrupted', 'AbortError'); };
-    const navigation = [];
-    for (const name of ['openCourse', 'leaveLearning']) {
-      const original = f.a[name];
-      f.a[name] = (...args) => { navigation.push(name); return original(...args); };
-    }
-    f.c.setPlaybackLogging(true);
-    await f.elapse(1000);
-    for (const [index, delay] of [5000, 10000, 20000].entries()) {
-      await f.elapse(8000);
-      assert.match(f.c.getState().message, new RegExp(`${index + 1}/3`, 'u'));
-      await f.elapse(delay);
-      assert.equal(f.w.location.hash, courseRoute);
-      assert.equal(plays, index + 2);
-    }
-    await f.elapse(8000);
-    assert.equal(f.c.getState().status, 'paused');
-    assert.match(f.c.getState().tasks[0].deferred[0].reason, /已重试三次/u);
-    await f.elapse(60000);
-    assert.equal(plays, 4);
-    assert.deepEqual(navigation, []);
-    paused = false;
-    media.dispatchEvent(new f.w.Event('play'));
-    assert.equal(f.c.getState().tasks[0].deferred.length, 1);
-    media.currentTime = 1;
-    media.dispatchEvent(new f.w.Event('timeupdate'));
-    for (let i = 0; i < 40; i++) await Promise.resolve();
-    assert.deepEqual(f.c.getState().tasks[0].deferred, []);
-    assert.deepEqual(f.c.getState().tasks[0].done, []);
-    assert.equal(f.c.getState().status, 'paused');
-    assert.match(f.c.getState().message, /播放器已恢复播放/u);
-    assert.match(f.c.getPlaybackLogText(), /"previous":3,"reason":"manual-playback-confirmed"/u);
-    assert.equal(plays, 4);
-  } finally { f.close(); }
-});
-
-test('视频延迟创建及初始化开声在轮询前静音，暂停与关闭选项后媒体事件不静音', async () => {
-  const f=setup();f.subject('s',[['a','未开始',true]]);await f.collect();await f.c.start();await f.c.tick();f.course('a',true);await Promise.resolve();const media=f.w.document.querySelector('video');assert.equal(media.muted,true);
-  for(const type of ['loadedmetadata','play','playing','volumechange']){media.muted=false;media.dispatchEvent(new f.w.Event(type));assert.equal(media.muted,true,type);}await f.c.pause();media.muted=false;media.dispatchEvent(new f.w.Event('play'));await Promise.resolve();assert.equal(media.muted,false);
-  await f.c.setAutomation({enabled:false,resumeOnReload:false,mute:false});await f.c.start();await f.c.tick();f.course('a',true);await Promise.resolve();const next=f.w.document.querySelector('video');next.dispatchEvent(new f.w.Event('playing'));await f.c.tick();assert.equal(next.muted,false);f.close();
-});
-
-test('实际面板学习中清理上一完成专区，当前视频不断播，全部完成后可清空列表', async () => {
-  const f=setup();f.subject('s',[['a','未开始',true]]);await f.collect();f.subject('s2',[['b','未开始',true]]);await f.collect();f.panel.open();await f.c.start();await f.c.tick();f.course('a');f.complete('doc');await f.c.tick();await f.c.tick();
-  assert.equal(f.root.querySelector('[data-action="clear-completed"]').disabled,true);await f.elapse(6000);f.course('b',true);await f.c.tick();const media=f.w.document.querySelector('video');let pauses=0;media.pause=()=>{pauses++;};const active=f.c.getState().activeTaskId,route=f.w.location.hash;
-  assert.equal(f.root.querySelector('[data-action="clear-completed"]').disabled,false);await f.click('clear-completed');assert.equal(f.c.getState().tasks.length,1);assert.equal(f.c.getState().activeTaskId,active);assert.equal(f.c.getState().status,'running');assert.equal(f.w.location.hash,route);assert.equal(pauses,0);assert.equal(media.muted,true);assert.equal(f.root.querySelectorAll('article').length,1);
-  f.complete('v');await f.c.tick();await f.elapse(6000);f.complete('doc');await f.c.tick();assert.equal(f.c.getState().status,'complete');await f.click('clear-completed');assert.deepEqual(f.c.getState().tasks,[]);assert.equal(f.c.getState().currentCourseId,null);assert.equal(f.root.querySelectorAll('article').length,0);assert.equal(f.root.querySelector('[data-action="clear-completed"]').disabled,true);f.close();
+test('实际面板学习中清理上一完成专区，当前视频不断播且不强制静音，全部完成后可清空列表', async () => {
+  const f = setup(); f.subject('s', [['a', '未开始', true]]); await f.collect(); f.subject('s2', [['b', '未开始', true]]); await f.collect(); f.panel.open(); await f.c.start(); await f.c.tick(); f.course('a'); f.complete('doc'); await f.c.tick(); await f.c.tick();
+  assert.equal(f.root.querySelector('[data-action="clear-completed"]').disabled, true); await f.elapse(6000); f.course('b', true); await f.c.tick(); const media = f.w.document.querySelector('video'); let pauses = 0; media.pause = () => { pauses++; }; const active = f.c.getState().activeTaskId, route = f.w.location.hash;
+  assert.equal(f.root.querySelector('[data-action="clear-completed"]').disabled, false); await f.click('clear-completed'); assert.equal(f.c.getState().tasks.length, 1); assert.equal(f.c.getState().activeTaskId, active); assert.equal(f.c.getState().status, 'running'); assert.equal(f.w.location.hash, route); assert.equal(pauses, 0); assert.equal(media.muted, false); assert.equal(f.root.querySelectorAll('article').length, 1);
+  f.complete('v'); await f.c.tick(); await f.elapse(6000); f.complete('doc'); await f.c.tick(); assert.equal(f.c.getState().status, 'complete'); await f.click('clear-completed'); assert.deepEqual(f.c.getState().tasks, []); assert.equal(f.c.getState().currentCourseId, null); assert.equal(f.root.querySelectorAll('article').length, 0); assert.equal(f.root.querySelector('[data-action="clear-completed"]').disabled, true); f.close();
 });
 
 test('原生视频时间传到当前课程，结束后等待图文，平台全部完成才将专区变灰', async () => {
@@ -440,7 +350,7 @@ test('真实面板和adapter：搜索确认添加两专区，状态预选和手�
   assert.equal(f.c.getState().tasks.length, 2); assert.ok(f.c.getState().tasks.every(item => item.scope === 'all'));
   const firstId = f.c.getState().tasks[0].id; await f.click(`detail-${firstId}`);
   await f.change(`[data-task-detail="${firstId}"] [data-course="u"]`, true); await f.change(`[data-task-detail="${firstId}"] [data-course="u"]`, false);
-  const start = f.root.querySelector('[name="start"]'); start.value = '10:00'; start.dispatchEvent(new f.w.Event('input')); await f.click('run-toggle'); assert.deepEqual(f.c.getState().window, { start: '10:00', end: '24:00' });
+  await f.click('run-toggle');
   assert.equal(f.c.getState().status, 'running'); await f.c.tick(); assert.match(f.w.location.hash, /subject-course\/b\/6\/s$/u);
   f.course('b', true); await f.c.tick(); assert.equal(f.c.getState().currentSectionTitle, 'v'); assert.match(f.root.querySelector('[data-course="b"]').closest('label').textContent, /课节 · v/u);
   f.complete('v'); await f.c.tick(); await f.elapse(6000); assert.equal(f.a.read().activeSectionId, 'doc'); await f.c.tick();
@@ -510,15 +420,12 @@ test('收起面板可直接开始、暂停和继续，队列完成后按钮禁�
   f.course('d'); f.complete('doc'); await f.c.tick(); await f.c.tick(); assert.equal(f.c.getState().status,'complete'); assert.equal(run.textContent,'已完成'); assert.equal(run.disabled,true); assert.equal(f.root.querySelector('.body').hidden,true); f.close();
 });
 
-test('自动模式通过实际面板开启：考试暂存→下一门完成→详情保留原因，互斥错误不抢占', async () => {
-  const f=setup(); await f.collect();
-  const automatic=f.root.querySelector('[name="automatic"]'); automatic.checked=true; automatic.dispatchEvent(new f.w.Event('change')); for(let i=0;i<40;i++) await Promise.resolve();
-  assert.equal(f.c.getState().automation.enabled,true); await f.click('run-toggle'); await f.c.tick(); f.course('c'); f.w.document.querySelector('dl').dataset.sectionType='9'; await f.c.tick();
-  assert.match(f.w.location.hash,/subject-course\/d\/6\/s$/u); assert.equal(f.c.getState().tasks[0].deferred[0].courseId,'c');
-  f.course('d'); f.complete('doc'); await f.c.tick(); await f.c.tick(); assert.equal(f.c.getState().status,'paused'); assert.match(f.c.getState().message,/待处理/u);
-  const task=f.c.getState().tasks[0]; await f.click(`detail-${task.id}`); assert.match(f.root.querySelector(`[data-task-detail="${task.id}"]`).textContent,/待处理.*人工/u);
-  await f.click(`retry-${task.id}-c`); await f.c.tick(); f.w.location.hash='#/study/errors/c&1'; await f.c.tick();
-  assert.equal(f.c.getState().status,'paused'); assert.match(f.c.getState().message,/其他学习窗口/u); assert.equal(f.w.location.hash,'#/study/errors/c&1'); f.close();
+test('考试人工环节与互斥错误均立即暂停并保留当前页面，不自动绕过', async () => {
+  const f = setup(); await f.collect();
+  await f.click('run-toggle'); await f.c.tick(); f.course('c'); f.w.document.querySelector('dl').dataset.sectionType = '9'; await f.c.tick();
+  assert.equal(f.c.getState().status, 'paused'); assert.equal(f.c.getState().problem?.courseId, 'c');
+  f.course('c'); await f.click('retry'); f.w.location.hash = '#/study/errors/c&1'; await f.c.tick();
+  assert.equal(f.c.getState().status, 'paused'); assert.match(f.c.getState().message, /其他学习窗口/u); assert.equal(f.w.location.hash, '#/study/errors/c&1'); f.close();
 });
 
 test('端到端：空壳正文目录组回退旧卡片与混合目录读取入队并保留路由', async () => {

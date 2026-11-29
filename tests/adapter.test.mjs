@@ -325,14 +325,20 @@ test('暂停本页原生媒体并离开课程页，不访问iframe媒体', () =>
   }
 });
 
-test('播放只对暂停且未结束媒体尝试一次，失败返回false', async () => {
+test('播放只对暂停且未结束媒体尝试一次，保留原声音设置不强行静音，失败返回false', async () => {
   const { window } = dom('<video></video>');
   const media = window.document.querySelector('video');
+  media.muted = false;
+  media.volume = 0.7;
   let plays = 0;
-  media.play = async () => { assert.equal(media.muted,true); plays += 1; };
+  media.play = async () => { assert.equal(media.muted, false); plays += 1; };
   const adapter = createAdapter(window);
+  assert.equal(adapter.muteCurrentMedia, undefined);
+  assert.equal(adapter.watchCurrentMedia, undefined);
   assert.equal(await adapter.playCurrentMedia(), true);
   assert.equal(plays, 1);
+  assert.equal(media.muted, false);
+  assert.equal(media.volume, 0.7);
   Object.defineProperty(media, 'ended', { configurable: true, value: true });
   assert.equal(await adapter.playCurrentMedia(), false);
   assert.equal(plays, 1);
@@ -345,39 +351,14 @@ test('播放只对暂停且未结束媒体尝试一次，失败返回false', asy
   assert.equal(await adapter.playCurrentMedia(), false);
 });
 
-test('目标音视频持续静音，初始化重置声音后重新应用且保持原音量', () => {
-  for (const tag of ['video', 'audio']) {
-    const {window}=dom(chapters(section('one',{active:true,type:5}))+`<${tag}></${tag}>`);const a=createAdapter(window);const target={id:'course-1',route:courseRoute};const media=window.document.querySelector(tag);media.volume=.6;
-    assert.equal(typeof a.muteCurrentMedia,'function');assert.equal(a.muteCurrentMedia(target,'run-1'),true);assert.equal(media.muted,true);assert.equal(media.volume,.6);
-    media.muted=false;a.muteCurrentMedia(target,'run-1');assert.equal(media.muted,true);assert.equal(media.volume,.6);
-    const next=window.document.createElement(tag);media.replaceWith(next);a.muteCurrentMedia(target,'run-1');assert.equal(next.muted,true);
-    window.document.querySelector('dl').id='D597show-sectionstwo';a.muteCurrentMedia(target,'run-1');assert.equal(next.muted,true);next.muted=false;a.muteCurrentMedia(target,'run-2');assert.equal(next.muted,true);window.close();
-  }
-});
-
-test('媒体加载和播放事件捕获非冒泡事件，新媒体插入触发检查，卸载后不再触发', async () => {
-  const {window}=dom(chapters(section('one',{active:true,type:5}))+'<video></video>');const a=createAdapter(window);const video=window.document.querySelector('video');let checks=0;
-  assert.equal(typeof a.watchCurrentMedia,'function');const unwatch=a.watchCurrentMedia(()=>{checks++;a.muteCurrentMedia({id:'course-1',route:courseRoute},'run');});
-  for(const type of ['loadstart','loadedmetadata','play','playing','volumechange']){video.muted=false;video.dispatchEvent(new window.Event(type));assert.equal(video.muted,true,type);}
-  const next=window.document.createElement('video');video.replaceWith(next);await Promise.resolve();assert.equal(next.muted,true);
-  const before=checks;window.document.body.append(window.document.createElement('p'));await Promise.resolve();assert.equal(checks,before);unwatch();unwatch();next.muted=false;next.dispatchEvent(new window.Event('play'));assert.equal(next.muted,false);const last=window.document.createElement('video');next.replaceWith(last);await Promise.resolve();assert.equal(last.muted,false);assert.equal(checks,before);window.close();
-});
-
-test('静音不操作无关课程、同课不同专区、图文或未知课节以及 iframe', () => {
-  const {window}=dom(chapters(section('one',{active:true,type:5}))+'<video></video><iframe src="about:blank"></iframe>');const a=createAdapter(window);const video=window.document.querySelector('video');const target={id:'course-1',route:courseRoute};
-  assert.equal(typeof a.muteCurrentMedia,'function');for(const candidate of [{...target,id:'other'},{...target,route:courseRoute.replace(sid,'other')}]){assert.equal(a.muteCurrentMedia(candidate,'r'),false);assert.equal(video.muted,false);}
-  const nested=window.document.querySelector('iframe').contentDocument.createElement('video');window.document.querySelector('iframe').contentDocument.body.append(nested);a.muteCurrentMedia(target,'r');assert.equal(nested.muted,false);video.muted=false;
-  window.document.querySelector('dl').setAttribute('data-sectionType','1');assert.equal(a.muteCurrentMedia(target,'r2'),false);assert.equal(video.muted,false);window.location.hash='#/home';assert.equal(a.muteCurrentMedia(target,'r3'),false);window.close();
-});
-
 test('无原生媒体或非课程页不能尝试播放', async () => {
   assert.equal(await createAdapter(dom().window).playCurrentMedia(), false);
   assert.equal(await createAdapter(dom('<video></video>', '#/home').window).playCurrentMedia(), false);
 });
 
-test('关闭自动静音时播放保留原声音设置，不强制静音或开声', async () => {
-  const {window}=dom('<video></video>');const media=window.document.querySelector('video');const a=createAdapter(window);media.volume=.7;
-  for(const muted of [false,true]){media.muted=muted;media.play=async()=>{assert.equal(media.muted,muted);};assert.equal(await a.playCurrentMedia(false),true);assert.equal(media.muted,muted);assert.equal(media.volume,.7);}window.close();
+test('播放完整保留原静音与音量状态，不强制静音或开声', async () => {
+  const { window } = dom('<video></video>'); const media = window.document.querySelector('video'); const a = createAdapter(window); media.volume = .7;
+  for (const muted of [false, true]) { media.muted = muted; media.play = async () => { assert.equal(media.muted, muted); }; assert.equal(await a.playCurrentMedia(), true); assert.equal(media.muted, muted); assert.equal(media.volume, .7); } window.close();
 });
 
 test('诊断只返回计数与问题，不包含标题或业务ID', () => {
@@ -620,15 +601,14 @@ test('多播放器无唯一归属时拒绝同时操作并明确报错，唯一�
     assert.equal(snapshot.media.paused, true);
     assert.equal(snapshot.media.currentTime, null);
     assert.ok(snapshot.issues.some(issue => /多个原生媒体播放器/u.test(issue)));
-    assert.equal(await adapter.playCurrentMedia(false), false);
+    assert.equal(await adapter.playCurrentMedia(), false);
     assert.equal(plays, 0);
-    assert.equal(adapter.muteCurrentMedia({ id: 'course-1', route: courseRoute }, 'run-1'), false);
     assert.equal(audio.muted, false);
     assert.equal(video.muted, false);
     assert.equal(adapter.pauseMedia(), false);
     assert.deepEqual(pauses, []);
 
-    // Bind video explicitly to the active section: all 4 operations target ONLY video.
+    // Bind video explicitly to the active section: all operations target ONLY video without forcing mute.
     video.setAttribute('data-section-id', 'video');
     Object.defineProperty(video, 'currentTime', { value: 15, configurable: true });
     Object.defineProperty(video, 'duration', { value: 60, configurable: true });
@@ -637,10 +617,9 @@ test('多播放器无唯一归属时拒绝同时操作并明确报错，唯一�
     assert.equal(bound.mediaTarget.tag, 'video');
     assert.equal(bound.media.paused, true);
     assert.equal(bound.media.currentTime, 15);
-    assert.equal(await adapter.playCurrentMedia(false), true);
+    assert.equal(await adapter.playCurrentMedia(), true);
     assert.equal(plays, 1);
-    assert.equal(adapter.muteCurrentMedia({ id: 'course-1', route: courseRoute }, 'run-1'), true);
-    assert.equal(video.muted, true);
+    assert.equal(video.muted, false);
     assert.equal(audio.muted, false);
     assert.equal(adapter.pauseMedia(), true);
     assert.deepEqual(pauses, ['video']);
@@ -664,11 +643,11 @@ test('唯一可见但明确属于别的课节的音频无法成为当前播放�
     audio.play = () => { assert.fail('旧课节音频不应播放'); };
     video.play = async () => { plays += 1; };
     assert.equal(adapter.read().mediaTarget.reason, 'binding-mismatch');
-    assert.equal(await adapter.playCurrentMedia(false), false);
+    assert.equal(await adapter.playCurrentMedia(), false);
     video.hidden = false;
     assert.equal(adapter.read().mediaTarget.tag, 'video');
     assert.equal(adapter.read().mediaTarget.reason, 'section-bound');
-    assert.equal(await adapter.playCurrentMedia(false), true);
+    assert.equal(await adapter.playCurrentMedia(), true);
     assert.equal(plays, 1);
   } finally { window.close(); }
 });

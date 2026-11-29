@@ -25,7 +25,7 @@ function wdMainBootstrap(win) {
     gmRequest: typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null,
   });
   const panel = createPanel(win, controller, wdMainVersion, knowledge);
-  const destroy = event => { knowledge.abort(); controller.destroy({ preserveRun: event?.type === 'beforeunload' }); panel.destroy(); win.removeEventListener('beforeunload', destroy); delete win.__wangdaAssistantInstance; };
+  const destroy = () => { knowledge.abort(); controller.destroy(); panel.destroy(); win.removeEventListener('beforeunload', destroy); delete win.__wangdaAssistantInstance; };
   win.__wangdaAssistantInstance = { destroy };
   win.addEventListener('beforeunload', destroy);
   if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('打开网大助手', () => panel.open());

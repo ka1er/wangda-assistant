@@ -25,94 +25,6 @@ function normalizeTitle(text) {
   return String(text ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '');
 }
 
-function wdCoreCleanTarget(value) {
-  let result = value.trim().replace(/^[\s“”‘’「」『』《》"']+|[\s“”‘’「」『』《》"'。；;,]+$/gu, '');
-  if (/^(?:不要|不用|无需|勿|禁止|不是|不学习|暂不|不要求)/u.test(result)) return '';
-  result = result.replace(/(?:全部课程|所有课程|必修课程)(?:的)?(?:学习|培训)?$/u, '').trim();
-  result = result.replace(/^(.+(?:专区|专题|课程|培训))(?:的)?学习$/u, '$1').trim();
-  if (/^(?:(?:请|大家|全体|全部|所有|仅|只|按时|完成|参加|开展|进行|学习|课程|专区|专题|培训|的|要求)\s*)+$/u.test(result)) return '';
-  return result.replace(/^[“”‘’「」『』《》"']+|[“”‘’「」『』《》"']+$/gu, '').trim();
-}
-
-function wdCoreNoticeTarget(lines) {
-  const pathLine = lines.find(line => /中移网大\s*(?:→|➜|➔|⇒|->|>|›|»)/u.test(line));
-  if (pathLine) {
-    const path = pathLine.slice(pathLine.indexOf('中移网大') + 4);
-    const parts = path.split(/→|➜|➔|⇒|->|>|›|»/u).map(wdCoreCleanTarget).filter(Boolean);
-    const targets = parts.filter(part => !/^(?:首页|学习中心|我的学习|课程中心|专题中心|课程|专题|学习|进入|全部|必修)$/u.test(part));
-    return targets.at(-1) || '';
-  }
-  const namedLine = lines.find(line => /^(?:网上大学|课程名称|专区名称|专题名称)\s*[:：]/u.test(line));
-  if (namedLine) return wdCoreCleanTarget(namedLine.replace(/^[^:：]+[:：]\s*/u, ''));
-  const firstLine = lines.find(line => !/^@/u.test(line)) || '';
-  if (/[：:]|通知|参加人员|学习要求|请|要求|时间|时段/u.test(firstLine)) return '';
-  if (!/(?:课程|专区|专题)/u.test(firstLine)) return '';
-  return wdCoreCleanTarget(firstLine);
-}
-
-function wdCoreScope(text) {
-  const positive = text.replace(/(?:不是|不(?:用|必|要|需要|要求|限|仅限)?|无需|非)\s*(?:只|仅)?\s*(?:学习|完成)?\s*(?:全部|所有|必修)课程/gu, '');
-  if (/(?:只|仅)(?:需|要求)?(?:学习|完成)?\s*必修/u.test(positive)) return 'required';
-  return /必修/u.test(positive) && !/(?:全部|所有)课程/u.test(positive) ? 'required' : 'all';
-}
-
-function wdCoreClockMinutes(value, allowMidnightEnd = false) {
-  const match = /^(\d{1,2}):(\d{2})$/u.exec(String(value ?? ''));
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  if (minutes > 59 || hours > 24 || (hours === 24 && (!allowMidnightEnd || minutes !== 0))) return null;
-  return hours * 60 + minutes;
-}
-
-function wdCoreNoticeClock(marker, hourText, minuteText, isEnd) {
-  let hours = Number(hourText);
-  const minutes = Number(minuteText || 0);
-  if (/晚|夜/u.test(marker) && hours >= 1 && hours <= 12) hours = hours === 12 ? 24 : hours + 12;
-  else if (/下午|傍晚/u.test(marker) && hours >= 1 && hours < 12) hours += 12;
-  else if (/凌晨/u.test(marker) && hours === 12) hours = 0;
-  const clock = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
-  return wdCoreClockMinutes(clock, isEnd) === null ? null : clock;
-}
-
-function wdCoreNoticeWindow(text) {
-  const token = '(凌晨|清晨|早上|早晨|早|上午|中午|午|下午|傍晚|晚上|晚|夜间|夜里|夜)?\\s*(\\d{1,2})(?:(?:[:：](\\d{1,2}))|(?:点|时)(?:(\\d{1,2})分?)?)?';
-  const pattern = new RegExp(`(?<!\\d)${token}\\s*(?:至|到|[-—–~～－])\\s*(?:次日|翌日|第二天)?\\s*${token}(?!\\d)`, 'u');
-  const match = pattern.exec(text);
-  if (!match || !/[:：点时早午晚夜晨凌]/u.test(match[0])) {
-    const incomplete = /(?:早|午|晚|上午|下午|凌晨)\s*\d|\d{1,2}[:：]\d{2}|\d+\s*(?:点|时)/u.test(text);
-    return { window: { start: '09:00', end: '24:00' }, warning: incomplete ? '未能识别完整学习时段，请确认开始和结束时间。' : '未识别到学习时间，默认使用北京时间 09:00—24:00。', valid: !incomplete };
-  }
-  const start = wdCoreNoticeClock(match[1] || '', match[2], match[3] || match[4], false);
-  const endMarker = match[5] || (/(?:次日|翌日|第二天)/u.test(match[0]) ? '' : match[1] || '');
-  const end = wdCoreNoticeClock(endMarker, match[6], match[7] || match[8], true);
-  if (!start || !end || start === end) {
-    return { window: { start: '09:00', end: '24:00' }, warning: '学习时间无效，请确认开始和结束时间。', valid: false };
-  }
-  return { window: { start, end }, warning: '', valid: true };
-}
-
-function parseNotice(text) {
-  const normalized = String(text ?? '').normalize('NFKC').replace(/\r\n?/gu, '\n');
-  const lines = normalized.split('\n').map(line => line.trim()).filter(Boolean);
-  const target = wdCoreNoticeTarget(lines);
-  const time = wdCoreNoticeWindow(normalized);
-  const warnings = [];
-  if (!target) warnings.push('未能明确识别课程或专区名称，请填写准确的学习目标。');
-  if (time.warning) warnings.push(time.warning);
-  return { target, scope: wdCoreScope(normalized), window: time.window, warnings, valid: Boolean(target) && time.valid };
-}
-
-function isWithinWindow(date, window) {
-  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return false;
-  const start = wdCoreClockMinutes(window?.start);
-  const end = wdCoreClockMinutes(window?.end, true);
-  if (start === null || end === null || start === end) return false;
-  const beijing = new Date(date.getTime() + 8 * 60 * 60 * 1000);
-  const minute = beijing.getUTCHours() * 60 + beijing.getUTCMinutes();
-  return start < end ? minute >= start && minute < end : minute >= start || minute < end;
-}
-
 function wdCoreInScope(section, scope) {
   return scope !== 'required' || section.required === true;
 }
@@ -1067,31 +979,13 @@ function createAdapter(win) {
       return true;
     },
     pauseMedia,
-    watchCurrentMedia(check) {
-      let active = true;
-      const changed = event => { if (active && event.target?.matches?.('video,audio')) check(); };
-      const events = ['loadstart', 'loadedmetadata', 'play', 'playing', 'volumechange'];
-      for (const type of events) win.document.addEventListener(type, changed, true);
-      const observer = typeof win.MutationObserver === 'function' ? new win.MutationObserver(records => {
-        if (active && records.some(record => [...record.addedNodes].some(node => node.matches?.('video,audio') || node.querySelector?.('video,audio')))) check();
-      }) : null;
-      observer?.observe(win.document.documentElement, { childList: true, subtree: true });
-      return () => { active = false; observer?.disconnect(); for (const type of events) win.document.removeEventListener(type, changed, true); };
-    },
-    muteCurrentMedia(course, runId) {
-      const page = read(); const active = page.sections.find(section => section.id === page.activeSectionId);
-      if (!runId || page.kind !== 'course' || page.courseId !== course?.id || page.route !== course.route || page.relearn?.manualRequired || !active || active.courseId !== course.id || ![5, 6].includes(active.type) || page.issues.some(issue => !issue.includes('未识别本页媒体播放器'))) return false;
-      const resolved = wdAdapterResolveMedia(win.document, page);
-      if (resolved.status !== 'resolved') return false;
-      try { if (!resolved.target.muted) resolved.target.muted = true; return true; } catch { return false; }
-    },
     leaveLearning(subjectRoute) {
       if (read().kind !== 'course') return false;
       pauseMedia();
       if (!navigate(subjectRoute, 'subject')) navigate('#/home', 'home');
       return true;
     },
-    async playCurrentMedia(mute = true, expected = null) {
+    async playCurrentMedia(expected = null) {
       const page = read();
       if (page.kind !== 'course') return false;
       if (expected && (page.route !== expected.route || page.activeSectionId !== expected.sectionId
@@ -1109,7 +1003,6 @@ function createAdapter(win) {
       try {
         let pendingPlay;
         try {
-          if (mute) media.muted = true;
           pendingPlay = markMediaCommand(media, 'play', () => media.play(), playback);
         } finally {
           expected?.onCall?.({ ...playback, pausedAfter: media.paused, visibilityAfter: visibility(), mutedAfter: media.muted });
@@ -1156,16 +1049,7 @@ const wdQueueStrings = value => Array.isArray(value) && value.every(id => typeof
 function isTaskComplete(task) {
   if (!task?.subject) return false;
   const selected = task.courses.filter(course => course.selected && (task.scope === 'all' || course.required));
-  return Boolean(selected.length && selected.every(course => task.done.includes(course.id) && !task.recheck?.includes(course.id)) && !task.skipped.length && !task.deferred?.length && !task.recheck?.length);
-}
-
-function validWindow(window) {
-  const parse = (value, end) => {
-    const match = /^(\d{1,2}):(\d{2})$/u.exec(value || '');
-    return match && +match[2] < 60 && (+match[1] < 24 || (end && +match[1] === 24 && +match[2] === 0)) ? +match[1] * 60 + +match[2] : null;
-  };
-  const start = parse(window?.start, false), end = parse(window?.end, true);
-  return start !== null && end !== null && start !== end;
+  return Boolean(selected.length && selected.every(course => task.done.includes(course.id) && !task.recheck?.includes(course.id)) && !task.skipped.length && !task.recheck?.length);
 }
 
 function wdQueueSubject(subject) {
@@ -1175,10 +1059,9 @@ function wdQueueCourses(courses, subject, legacy = false) {
   return Array.isArray(courses) && new Set(courses.map(course => course?.id)).size === courses.length && courses.every(course => course && typeof course.id === 'string' && wdQueueId.test(course.id) && typeof course.title === 'string' && typeof course.required === 'boolean' && typeof course.selected === 'boolean' && (legacy || wdQueueStatuses.has(course.status)) && subject && course.route === `#/study/course/detail/subject-course/${course.id}/6/${subject.id}`);
 }
 function wdQueueTask(task, legacy = false) {
-  const deferred = task?.deferred ?? [];
   if (task?.selectionMode !== undefined && !['all-pending', 'specific'].includes(task.selectionMode)) return false;
   if (task?.recheck !== undefined && (!wdQueueStrings(task.recheck) || !task.recheck.every(id => task.courses?.some(course => course.id === id)))) return false;
-  return task && typeof task.id === 'string' && task.id && typeof task.target === 'string' && task.target.trim() && ['all', 'required'].includes(task.scope) && wdQueueSubject(task.subject) && wdQueueCourses(task.courses, task.subject, legacy) && wdQueueStrings(task.done) && wdQueueStrings(task.skipped) && (task.current === null || typeof task.current === 'string') && [...task.done, ...task.skipped, ...(task.current ? [task.current] : [])].every(id => task.courses.some(course => course.id === id)) && !task.done.some(id => task.skipped.includes(id) && !task.recheck?.includes(id)) && Array.isArray(deferred) && new Set(deferred.map(item => item?.courseId)).size === deferred.length && deferred.every(item => item && typeof item.courseId === 'string' && typeof item.reason === 'string' && item.reason.trim() && item.reason.length <= 500 && task.courses.some(course => course.id === item.courseId) && (!task.done.includes(item.courseId) || task.recheck?.includes(item.courseId)) && !task.skipped.includes(item.courseId));
+  return task && typeof task.id === 'string' && task.id && typeof task.target === 'string' && task.target.trim() && ['all', 'required'].includes(task.scope) && wdQueueSubject(task.subject) && wdQueueCourses(task.courses, task.subject, legacy) && wdQueueStrings(task.done) && wdQueueStrings(task.skipped) && (task.current === null || typeof task.current === 'string') && [...task.done, ...task.skipped, ...(task.current ? [task.current] : [])].every(id => task.courses.some(course => course.id === id)) && !task.done.some(id => task.skipped.includes(id) && !task.recheck?.includes(id));
 }
 
 function normalizeQueue(value) {
@@ -1187,17 +1070,29 @@ function normalizeQueue(value) {
   if (!value || typeof value.taskId !== 'string' || !value.taskId || !Number.isInteger(value.revision) || value.revision <= 0) return error();
   if (value.version === 1) {
     const task = { id: value.taskId, target: value.config?.target, scope: value.config?.scope, subject: value.subject, courses: value.courses, done: value.done, skipped: [], current: value.current };
-    if (!validWindow(value.config?.window) || !wdQueueTask(task, true)) return error();
-    return normalizeQueue({ version: 2, taskId: value.taskId, revision: value.revision, window: value.config.window, tasks: [{ ...task, courses: task.courses.map(course => ({ ...course, status: wdQueueStatuses.has(course.status) ? course.status : 'unknown' })) }], activeTaskId: task.id });
+    if (!wdQueueTask(task, true)) return error();
+    return normalizeQueue({ version: 2, taskId: value.taskId, revision: value.revision, tasks: [{ ...task, courses: task.courses.map(course => ({ ...course, status: wdQueueStatuses.has(course.status) ? course.status : 'unknown' })) }], activeTaskId: task.id });
   }
-  if (value.version !== 2 || !validWindow(value.window) || !Array.isArray(value.tasks) || !value.tasks.every(task => wdQueueTask(task)) || new Set(value.tasks.map(task => task.id)).size !== value.tasks.length || new Set(value.tasks.filter(task => task.subject).map(task => task.subject.id)).size !== value.tasks.filter(task => task.subject).length || !(value.activeTaskId === null || value.tasks.some(task => task.id === value.activeTaskId))) return error();
-  if (value.automation !== undefined && (!value.automation || typeof value.automation.enabled !== 'boolean' || typeof value.automation.resumeOnReload !== 'boolean')) return error();
-  if (value.automation?.mute !== undefined && typeof value.automation.mute !== 'boolean') return error();
-  if (value.runRequested !== undefined && typeof value.runRequested !== 'boolean') return error();
-  // Only the public queue schema is persisted; transient state and unrelated keys are excluded.
-  return { version: 2, taskId: value.taskId, revision: value.revision, window: { start: value.window.start, end: value.window.end }, activeTaskId: value.activeTaskId,
-    automation: { enabled: value.automation?.enabled === true, resumeOnReload: value.automation?.resumeOnReload === true, mute: value.automation?.mute !== false }, runRequested: value.automation?.enabled === true && value.runRequested === true,
-    tasks: value.tasks.map(task => ({ id: task.id, target: task.target, scope: task.scope, selectionMode: task.selectionMode || 'all-pending', recheck: [...(task.recheck || [])], subject: task.subject ? { id: task.subject.id, title: task.subject.title, route: task.subject.route } : null, courses: task.courses.map(({ id, title, route, required, status, selected }) => ({ id, title, route, required, status, selected })), done: [...task.done], skipped: [...task.skipped], deferred: (task.deferred || []).map(({courseId, reason}) => ({courseId, reason})), current: task.current })) };
+  if (value.version !== 2 || !Array.isArray(value.tasks) || !value.tasks.every(task => wdQueueTask(task)) || new Set(value.tasks.map(task => task.id)).size !== value.tasks.length || new Set(value.tasks.filter(task => task.subject).map(task => task.subject.id)).size !== value.tasks.filter(task => task.subject).length || !(value.activeTaskId === null || value.tasks.some(task => task.id === value.activeTaskId))) return error();
+  // Deprecated window/automation/deferred fields from older saves are silently stripped while preserving user courses and progress.
+  return {
+    version: 2,
+    taskId: value.taskId,
+    revision: value.revision,
+    activeTaskId: value.activeTaskId,
+    tasks: value.tasks.map(task => ({
+      id: task.id,
+      target: task.target,
+      scope: task.scope,
+      selectionMode: task.selectionMode || 'all-pending',
+      recheck: [...(task.recheck || [])],
+      subject: task.subject ? { id: task.subject.id, title: task.subject.title, route: task.subject.route } : null,
+      courses: task.courses.map(({ id, title, route, required, status, selected }) => ({ id, title, route, required, status, selected })),
+      done: [...task.done],
+      skipped: [...task.skipped],
+      current: task.current,
+    })),
+  };
 }
 
 function mergeCourses(previous, incoming, selectionMode = 'all-pending') {
@@ -1339,10 +1234,9 @@ function createController(options) {
   let problem = null;
   let currentSectionTitle = '';
   let currentPlayback = null;
-  const defaultWindow = { start: '09:00', end: '24:00' };
   const pendingNotice = '有待学课程，请手动点击开始继续。';
   let status = 'paused';
-  let message = '已暂停，确认配置和课程后点击开始。';
+  let message = '已暂停，确认课程后点击开始。';
   let candidates = [];
   let blocked = false;
   let destroyed = false;
@@ -1365,17 +1259,11 @@ function createController(options) {
   let mediaHealth = null;
   let gesturePlayback = null;
   let playbackAttention = null;
-  let stopMediaWatch = null;
-  let recovery = null;
-  let restorePending = false;
   let visibility = adapter.visibility?.() || 'visible';
   let visibleSince = -Infinity;
-  let attemptedWhileHidden = false;
   let lastDiagnosticTick = null;
   let stopPlaybackWatch = null;
   const playbackLog = createPlaybackLog(now);
-  const retries = new Map();
-  const defaultAutomation = { enabled: false, resumeOnReload: false, mute: true };
   const listeners = new Set();
   const copy = value => JSON.parse(JSON.stringify(value));
   const isDone = (item, id) => Boolean(item?.done?.includes(id) && !item.recheck?.includes(id));
@@ -1389,12 +1277,26 @@ function createController(options) {
       return Boolean(lastOwnedPage && lastOwnedPage.taskId === task.id && lastOwnedPage.courseId === task.current);
     }
   };
-  const getState = () => ({ status, playGesture: Boolean(gesturePlayback?.ready && visibility === 'visible'), phase: restorePending ? 'resuming' : recovery?.network ? 'offline' : recovery ? 'retrying' : confirmWait ? 'confirming' : status, message, unavailable: blocked, onOwnedLearningPage: isOnOwnedLearningPage(), window: copy(record?.window || defaultWindow), automation: copy(record?.automation || defaultAutomation), tasks: copy(record?.tasks || []), activeTaskId: record?.activeTaskId || null, currentCourseId: task?.current || null, currentSectionTitle, currentPlayback: copy(currentPlayback), candidates: copy(candidates), draft: copy(draft), problem: copy(problem) });
+  const getState = () => ({
+    status,
+    playGesture: Boolean(gesturePlayback?.ready && visibility === 'visible'),
+    phase: confirmWait ? 'confirming' : status,
+    message,
+    unavailable: blocked,
+    onOwnedLearningPage: isOnOwnedLearningPage(),
+    tasks: copy(record?.tasks || []),
+    activeTaskId: record?.activeTaskId || null,
+    currentCourseId: task?.current || null,
+    currentSectionTitle,
+    currentPlayback: copy(currentPlayback),
+    candidates: copy(candidates),
+    draft: copy(draft),
+    problem: copy(problem),
+  });
   const emit = () => { const state = getState(); for (const listener of listeners) listener(state); };
   const tell = text => { message = text; emit(); return false; };
   const milliseconds = () => now().getTime();
-  const retryKey = () => `${task?.id}:${task?.current}`;
-  const logContext = () => ({ visibility, runnerStatus: status, courseRetries: retries.get(retryKey()) || 0, resumeFailures: mediaHealth?.failures || 0 });
+  const logContext = () => ({ visibility, runnerStatus: status, resumeFailures: mediaHealth?.failures || 0 });
   const logPlayback = (event, details) => {
     if (playbackLog.enabled) playbackLog.record(event, logContext(), details);
   };
@@ -1407,7 +1309,6 @@ function createController(options) {
     const previous = visibility;
     visibility = next;
     if (next === 'visible') visibleSince = milliseconds();
-    else attemptedWhileHidden = false;
     logPlayback('visibility', { previous });
   };
   const setPlaybackLogging = enabled => {
@@ -1434,17 +1335,7 @@ function createController(options) {
     const previous = mediaHealth?.failures;
     mediaHealth = null;
     if (previous) logPlayback('failure-count', { counter: 'resume', previous, reason });
-    if (message.startsWith('播放已暂停，正在自动恢复播放')) message = '正在按平台课节状态连续学习。';
-  };
-  const endCourseRetry = outcome => {
-    if (recovery?.attempt) logPlayback('retry-end', { attempt: recovery.attempt, outcome });
-    recovery = null;
-  };
-  const clearCourseRetries = reason => {
-    const previous = retries.get(retryKey());
-    if (!previous) return;
-    retries.delete(retryKey());
-    logPlayback('failure-count', { counter: 'course', previous, reason });
+    if (message.startsWith('播放已暂停，正在恢复播放')) message = '正在按平台课节状态连续学习。';
   };
   const notify = text => { try { options.notify?.(text); } catch { /* Notifications are optional. */ } };
   const pauseOwnedMedia = reason => {
@@ -1479,31 +1370,18 @@ function createController(options) {
       return Boolean(lastOwnedPage && lastOwnedPage.taskId === task.id && lastOwnedPage.courseId === task.current);
     }
   };
-  const stop = (text, leave = false, complete = false, preserveRun = false) => {
+  const stop = (text, leave = false, complete = false) => {
     gesturePlayback = null;
     currentPlayback = null;
     const wasRunning = status === 'running';
-    restorePending = false;
-    // Write the stop intent only while this runner still owns both the task revision and lease.
-    if (!preserveRun && record?.runRequested) {
-      try {
-        if (held && sameTask(readStored()) && ownLease(storage.get(wdControllerLeaseKey))) {
-          const next = normalizeQueue({ ...record, runRequested: false, revision: identity.revision + 1 });
-          storage.set(wdControllerTaskKey, next); record = next; identity = { taskId: next.taskId, revision: next.revision };
-          task = record.tasks.find(item => item.id === record.activeTaskId) || null;
-        }
-      } catch { blocked = true; text += ' 停止状态保存失败，请关闭自动恢复后再使用。'; }
-    }
     generation += 1;
-    stopMediaWatch?.(); stopMediaWatch = null;
     if (timer !== null) unschedule(timer);
     timer = null;
     preparing = pending = grace = loading = confirmWait = sectionConfirm = null;
     if (wasRunning && !complete && task?.current && /人工|播放|媒体已暂停|课节|超时|页面操作未成功|页面读取或操作异常/u.test(text)) problem = { taskId: task.id, courseId: task.current, reason: text };
-    if (wasRunning && !complete && !text.startsWith('已暂停，继续学习') && /人工|手动|播放|课节|超时|登录已失效|平台学习限制|待处理/u.test(text)) {
+    if (wasRunning && !complete && !text.startsWith('已暂停，继续学习') && /人工|手动|播放|课节|超时|登录已失效|平台学习限制/u.test(text)) {
       logPlayback('manual-intervention', { trigger: playbackAttention?.trigger || 'runner-stop' });
     }
-    endCourseRetry('stopped');
     clearMediaHealth('runner-stop');
     status = complete ? 'complete' : 'paused';
     message = text;
@@ -1525,7 +1403,6 @@ function createController(options) {
       if (!sameTask(readStored())) { stop('任务已在其他标签更新，请刷新后确认新任务。', true); return false; }
       if (requireLease) {
         const lease = storage.get(wdControllerLeaseKey);
-        // The held Web Lock remains exclusive even if background throttling delays lease renewal.
         if (!ownLease(lease)) { stop('执行权限已失效，已暂停；请重新确认任务。', true); return false; }
       }
       return true;
@@ -1539,7 +1416,6 @@ function createController(options) {
     acquiring = true;
     const token = generation;
     return new Promise(resolve => {
-      // A release resolves the lease holder before the browser finishes its lock request.
       lockRequest = Promise.resolve(lockRequest).then(() => locks.request(wdControllerLock, { mode: 'exclusive', ifAvailable: true }, async lock => {
         acquiring = false;
         if (!lock || destroyed || generation !== token) { resolve(tell('另一标签正在操作任务，请先在那里暂停。')); return; }
@@ -1555,7 +1431,7 @@ function createController(options) {
           resolve(true);
           await lifetime;
         } catch (error) { acquiring = false; storageError(error); resolve(false); }
-      })).catch(error => { acquiring = false; blocked = true; stop('无法获取浏览器执行锁，已停止。'); resolve(false); });
+      })).catch(() => { acquiring = false; blocked = true; stop('无法获取浏览器执行锁，已停止。'); resolve(false); });
     });
   };
   const persist = () => {
@@ -1569,15 +1445,15 @@ function createController(options) {
       runTaskId = record.taskId; lease(); emit(); return true;
     } catch (error) { return storageError(error); }
   };
-  const ensureRecord = () => { if (!record) record = { version: 2, taskId: unique(), revision: 0, window: copy(defaultWindow), tasks: [], activeTaskId: null }; };
+  const ensureRecord = () => { if (!record) record = { version: 2, taskId: unique(), revision: 0, tasks: [], activeTaskId: null }; };
   const watch = () => { if (timer === null) timer = schedule(() => { void tick(); }, 1000); };
-  const editable = () => !destroyed && !blocked && !restorePending && !['running', 'preparing', 'waiting'].includes(status);
+  const editable = () => !destroyed && !blocked && !['running', 'preparing'].includes(status);
   const edit = async (fn, retainRun = false) => {
     if (!editable()) return tell('请先暂停，再修改任务。');
     const token = generation;
     if (!await acquire() || token !== generation || !held || !verify()) return false;
     try { return await fn(); } catch (error) { return storageError(error); }
-    finally { if (!retainRun || !['running', 'waiting'].includes(status)) release(); }
+    finally { if (!retainRun || status !== 'running') release(); }
   };
   const validPage = (page, subject = null) => page.kind === 'subject' && typeof page.subjectId === 'string' && page.title?.trim() && page.route === `#/study/subject/detail/${page.subjectId}` && page.courses?.length && (!subject || (page.subjectId === subject.id && normalizeTitle(page.title) === normalizeTitle(subject.title)));
   const collectPage = (page, refreshId = null) => {
@@ -1619,7 +1495,6 @@ function createController(options) {
         } else if (mode === 'required') {
           nextSelected = Boolean(course.required && !completed && inScope);
         } else {
-          // 'unfinished': treat 'unknown' (待确认) as non-completed selectable course
           nextSelected = Boolean(!completed && inScope);
         }
         course.selected = nextSelected;
@@ -1704,7 +1579,7 @@ function createController(options) {
     const ids = item.courses.filter(course => course.selected && (item.scope === 'all' || course.required) && (item.done.includes(course.id) || course.status === 'completed')).map(course => course.id);
     if (!ids.length) return tell('请先勾选需要复查的已完成课程。');
     item.recheck = [...new Set([...(item.recheck || []), ...ids])];
-    item.skipped = item.skipped.filter(id => !ids.includes(id)); item.deferred = (item.deferred || []).filter(entry => !ids.includes(entry.courseId));
+    item.skipped = item.skipped.filter(id => !ids.includes(id));
     if (!persist()) return false;
     message = `已安排 ${ids.length} 门课程复查。`; emit(); return true;
   });
@@ -1716,8 +1591,8 @@ function createController(options) {
     return persist();
   });
   const clearCompletedTasks = async () => {
-    if (destroyed || blocked || restorePending || status === 'preparing') return false;
-    const running = ['running', 'waiting'].includes(status);
+    if (destroyed || blocked || status === 'preparing') return false;
+    const running = status === 'running';
     const clear = () => {
       const removed = new Set(record?.tasks.filter(item => isTaskComplete(item) && !(running && item.id === record.activeTaskId)).map(item => item.id));
       if (!removed.size) return false;
@@ -1731,7 +1606,7 @@ function createController(options) {
     return edit(clear);
   };
   const moveTask = async (taskId, index) => {
-    if (destroyed || blocked || restorePending || status === 'preparing') return false;
+    if (destroyed || blocked || status === 'preparing') return false;
     const move = () => {
       const from = record?.tasks.findIndex(item => item.id === taskId) ?? -1;
       if (from < 0 || !Number.isInteger(index) || index < 0 || index >= record.tasks.length) return false;
@@ -1739,16 +1614,8 @@ function createController(options) {
       const [item] = record.tasks.splice(from, 1); record.tasks.splice(index, 0, item);
       return persist();
     };
-    if (['running', 'waiting'].includes(status)) return held && verify() ? move() : false;
+    if (status === 'running') return held && verify() ? move() : false;
     return edit(move);
-  };
-  const setWindow = async window => {
-    if (!validWindow(window)) return tell('请填写合法北京时间（结束时间可填24:00）。');
-    return edit(() => { ensureRecord(); record.window = { start: window.start, end: window.end }; return persist(); });
-  };
-  const setAutomation = async value => {
-    if (!value || typeof value.enabled !== 'boolean' || typeof value.resumeOnReload !== 'boolean' || (value.mute !== undefined && typeof value.mute !== 'boolean')) return false;
-    return edit(() => { ensureRecord(); record.automation = { enabled: value.enabled, resumeOnReload: value.enabled && value.resumeOnReload, mute: value.mute ?? record.automation?.mute ?? true }; record.runRequested = false; return persist(); });
   };
   const prepareSubject = (candidate, refreshId = null) => {
     status = 'preparing'; preparing = { stage: 'subject', candidate, refreshId, since: milliseconds() }; message = '正在打开专区，请等待课程加载。'; watch(); emit();
@@ -1781,7 +1648,7 @@ function createController(options) {
   const queue = (item = task) => item ? item.courses.filter(course => course.selected && (item.scope === 'all' || course.required)) : [];
   const nextEntry = () => {
     for (const item of record?.tasks || []) {
-      const course = queue(item).find(course => !isDone(item, course.id) && !item.skipped.includes(course.id) && !item.deferred?.some(entry => entry.courseId === course.id));
+      const course = queue(item).find(course => !isDone(item, course.id) && !item.skipped.includes(course.id));
       if (course) return { item, course };
     }
     return null;
@@ -1791,56 +1658,28 @@ function createController(options) {
     if (!page.relearn?.manualRequired || !(matchesCourse(page, current) || (page.kind === 'course-relearn' && page.courseId === current.id) || (['subject', 'subject-relearn'].includes(page.kind) && page.subjectId === task.subject.id))) return false;
     stop(`遇到“重新学习”提示。${page.relearn.reason} 处理后请手动继续队列。`); notify(message); return true;
   };
-  const muteCourse = course => {
-    if (status !== 'running' || !held || !runId || record?.automation?.mute === false) return;
-    try { adapter.muteCurrentMedia?.(course, runId); } catch { /* Muting an unavailable player must not interrupt learning. */ }
-  };
-  const watchMedia = () => {
-    stopMediaWatch?.(); stopMediaWatch = null;
-    if (record?.automation?.mute === false) return;
-    try {
-      stopMediaWatch = adapter.watchCurrentMedia?.(() => {
-        if (destroyed || status !== 'running' || !held || recovery) return;
-        if (!isWithinWindow(now(), record.window)) { waitWindow(); return; }
-        if (!verify()) return;
-        const current = queue().find(course => course.id === task.current);
-        if (current) muteCourse(current);
-      }) || null;
-    } catch { /* Polling still applies muting if media events cannot be watched. */ }
-  };
   const start = async (preferred = null, initiator = null) => {
     if (!editable() || !record || !record.tasks.length) return tell('请先添加专区任务。');
-    if (!isWithinWindow(now(), record.window) && !record.automation.enabled) return tell('当前不在允许的北京时间学习时段内。');
     const preferredTask = preferred && record.tasks.find(item => item.id === preferred.taskId);
-    const preferredCourse = queue(preferredTask).find(course => course.id === preferred.courseId && course.selected && !isDone(preferredTask, course.id) && !preferredTask.skipped.includes(course.id) && !preferredTask.deferred?.some(entry => entry.courseId === course.id));
+    const preferredCourse = queue(preferredTask).find(course => course.id === preferred.courseId && course.selected && !isDone(preferredTask, course.id) && !preferredTask.skipped.includes(course.id));
     const entry = preferredCourse ? { item: preferredTask, course: preferredCourse } : nextEntry();
-    if (!entry || !entry.item.subject) return tell(record.tasks.some(item => item.deferred?.length) ? '仍有待处理课程，请在详情中重试。' : record.tasks.some(item => item.skipped.length) ? '仍有跳过课程未完成，请重试。' : '请勾选尚未核对的课程。');
+    if (!entry || !entry.item.subject) return tell(record.tasks.some(item => item.skipped.length) ? '仍有跳过课程未完成，请重试。' : '请勾选尚未核对的课程。');
     const token = generation;
     if (!await acquire() || token !== generation || !held || !verify()) return false;
     record.activeTaskId = entry.item.id; task = entry.item; task.current = entry.course.id; problem = null; currentSectionTitle = ''; currentPlayback = null;
     playbackAttention = null;
     gesturePlayback = ['panel-continue', 'panel-retry'].includes(initiator) ? { initiator } : null;
     if (gesturePlayback) logPlayback('gesture-prepare', { initiator });
-    record.runRequested = record.automation.enabled;
     if (!persist()) return false;
-    generation += 1; restorePending = false; status = isWithinWindow(now(), record.window) ? 'running' : 'waiting'; needOpen = true;
-    if (retries.size) {
-      const previous = retries.get(retryKey()) || 0;
-      retries.clear();
-      if (previous) logPlayback('failure-count', { counter: 'course', previous, reason: 'runner-start' });
-    }
+    generation += 1; status = 'running'; needOpen = true;
     clearMediaHealth('runner-start');
-    pending = grace = loading = confirmWait = sectionConfirm = recovery = null;
-    message = status === 'waiting' ? `等待学习时段 ${record.window.start}—${record.window.end}（北京时间），到时自动继续。` : '正在按平台课节状态连续学习。';
-    if (status === 'waiting') waitWindow();
-    else { watchMedia(); muteCourse(entry.course); }
+    pending = grace = loading = confirmWait = sectionConfirm = null;
+    message = '正在按平台课节状态连续学习。';
     watch(); emit();
-    if (gesturePlayback && status === 'running') void tick();
+    if (gesturePlayback) void tick();
     return true;
   };
   const pause = async () => {
-    restorePending = false;
-    if (!held && record?.runRequested && !await acquire()) { stop('无法暂停其他标签正在执行的任务，请到执行标签点击暂停。'); return false; }
     playbackAttention = null;
     if (status !== 'running' && status !== 'preparing' && ownsCurrentLearningPage()) {
       try {
@@ -1850,33 +1689,37 @@ function createController(options) {
       } catch { stop('页面未能停止，请手动退出学习页。'); return false; }
     }
     stop('已暂停，继续学习需手动点击开始。', true);
-    clearCourseRetries('assistant-paused');
     return true;
+  };
+  const rememberPlaybackAttention = (page, trigger) => {
+    playbackAttention = { taskId: task.id, courseId: task.current, route: page.route,
+      sectionId: page.activeSectionId, playerId: page.player?.id, baseline: page.media.currentTime ?? null,
+      seekRevision: page.player?.seekRevision, trigger };
+  };
+  const failAndPause = (reason, { reopen = true, cause, playback } = {}) => {
+    currentPlayback = null;
+    if (playback && !reopen) rememberPlaybackAttention(playback, cause);
+    stop(`${reason} ${reopen ? '已暂停并退出学习页，请人工确认。' : '请在当前页手动播放后再继续。'}`, reopen);
+    notify(message);
   };
   const waitFor = (key, reason) => {
     if (loading?.key !== key) loading = { key, since: milliseconds() };
     const since = pending?.kind === 'course' ? pending.arrivedAt ?? loading.since : loading.since;
-    if (visibility === 'visible' && milliseconds() - Math.max(since, visibleSince) >= 30000) recover(`${reason}，加载超时。`, { cause: 'load-timeout' });
+    if (visibility === 'visible' && milliseconds() - Math.max(since, visibleSince) >= 30000) failAndPause(`${reason}，加载超时。`, { cause: 'load-timeout' });
   };
   const action = (fn, expectation) => {
     if (!verify() || status !== 'running') return;
     currentPlayback = null;
-    if (!fn()) { recover('页面操作未成功。', { cause: 'page-action' }); return; }
+    if (!fn()) { failAndPause('页面操作未成功。', { cause: 'page-action' }); return; }
     pending = { ...expectation, since: milliseconds() };
     loading = confirmWait = null;
     if (expectation.kind === 'course') { sectionConfirm = null; lastOwnedPage = null; }
   };
-  const nextCourse = (page, leaveWhenDone = true) => {
+  const nextCourse = page => {
     gesturePlayback = null;
     currentPlayback = null;
     const entry = nextEntry();
     if (!entry) {
-      const count = record.tasks.reduce((n, item) => n + (item.deferred?.length || 0), 0);
-      if (count) {
-        stop(`队列已执行完，仍有 ${count} 门待处理课程${record.tasks.some(item => item.skipped.length) ? '及跳过课程' : ''}；请在详情中查看原因并重试。`, leaveWhenDone);
-        if (!playbackAttention) notify(message);
-        return;
-      }
       if (record.tasks.some(item => item.skipped.length)) { stop('其他课程已核对，仍有跳过课程未完成，请重试。', true); return; }
       stop('所选课程已全部完成。', true, true); notify('所选课程已完成。'); return;
     }
@@ -1884,81 +1727,9 @@ function createController(options) {
     clearMediaHealth('course-changed');
     record.activeTaskId = entry.item.id; task = entry.item; task.current = entry.course.id;
     if (!persist()) return;
-    grace = loading = confirmWait = sectionConfirm = recovery = null; lastOwnedPage = null; currentSectionTitle = '';
+    grace = loading = confirmWait = sectionConfirm = null; lastOwnedPage = null; currentSectionTitle = '';
     if (matchesCourse(page, entry.course)) { pending = null; return; }
     action(() => adapter.openCourse(entry.course), { kind: 'course', id: entry.course.id, before: page.route });
-  };
-  const rememberPlaybackAttention = (page, trigger, deferredReason = null) => {
-    playbackAttention = { taskId: task.id, courseId: task.current, route: page.route,
-      sectionId: page.activeSectionId, playerId: page.player?.id, baseline: page.media.currentTime ?? null,
-      seekRevision: page.player?.seekRevision, trigger, deferredReason };
-  };
-  const deferCurrent = (reason, leave = true, trigger = 'platform-or-course', playback = null) => {
-    if (!verify() || status !== 'running') return;
-    logPlayback('manual-intervention', { trigger, disposition: 'deferred' });
-    generation += 1;
-    endCourseRetry('deferred');
-    clearMediaHealth('course-deferred');
-    pending = grace = loading = confirmWait = sectionConfirm = null;
-    const page = adapter.read();
-    const owned = ownsCurrentLearningPage();
-    if (owned) {
-      if (!playback || leave) pauseOwnedMedia('course-deferred');
-      if (leave && adapter.leaveLearning(task.subject.route) === false) { stop('未能退出当前学习页，请手动退出后继续。'); notify(message); return; }
-      lastOwnedPage = null;
-    }
-    task.deferred = [...(task.deferred || []).filter(item => item.courseId !== task.current), { courseId: task.current, reason }];
-    if (!persist()) return;
-    if (playback && !leave && owned) {
-      if (nextEntry()) pauseOwnedMedia('course-deferred');
-      else rememberPlaybackAttention(playback, trigger, reason);
-    }
-    message = `课程已放入待处理：${reason} 继续后续课程。`; emit();
-    nextCourse(page, leave);
-  };
-  const recover = (reason, { reopen = true, cause, playback } = {}) => {
-    currentPlayback = null;
-    if (!record?.automation.enabled) {
-      if (playback && !reopen) rememberPlaybackAttention(playback, cause);
-      stop(`${reason} ${reopen ? '已暂停并退出学习页，请人工确认。' : '请在当前页手动播放后再继续。'}`, reopen);
-      return;
-    }
-    if (!verify() || status !== 'running') return;
-    const key = retryKey(), previous = retries.get(key) || 0, attempt = previous + 1;
-    if (attempt > 3) { deferCurrent(`${reason} 已重试三次。`, reopen, cause, playback); return; }
-    generation += 1;
-    if (playback && !reopen) endMediaRequest('cancelled', 'course-retry');
-    else clearMediaHealth('course-retry');
-    pending = grace = loading = confirmWait = sectionConfirm = null;
-    retries.set(key, attempt);
-    logPlayback('failure-count', { counter: 'course', previous, reason: cause });
-    if (reopen && ownsCurrentLearningPage()) {
-      pauseOwnedMedia('course-retry');
-      if (adapter.leaveLearning(task.subject.route) === false) { stop('重试前未能退出学习页，请手动退出后继续。'); notify(message); return; }
-      lastOwnedPage = null;
-    }
-    const delayMs = [5000, 10000, 20000][attempt - 1];
-    recovery = { until: milliseconds() + delayMs, reopen, before: adapter.read().route, attempt };
-    logPlayback('retry-start', { attempt, delayMs, mode: reopen ? 'reopen' : 'in-place', reason: cause });
-    message = `${reason} 正在等待重试 ${attempt}/3。`; emit();
-  };
-  const waitWindow = () => {
-    gesturePlayback = null;
-    currentPlayback = null;
-    stopMediaWatch?.(); stopMediaWatch = null;
-    if (!record.automation.enabled) { stop('已到学习时段边界，已停止媒体并退出学习页。', true); return; }
-    if (ownsCurrentLearningPage()) {
-      try {
-        pauseOwnedMedia('schedule-ended');
-        if (adapter.leaveLearning(task.subject.route) === false) throw Error();
-        lastOwnedPage = null;
-      } catch { stop('学习时段结束，但未能退出学习页，请手动停止。', true); notify(message); return; }
-    }
-    generation += 1;
-    endCourseRetry('schedule-ended');
-    clearMediaHealth('schedule-ended');
-    pending = grace = loading = confirmWait = sectionConfirm = null; needOpen = true;
-    status = 'waiting'; message = `等待下次学习时段 ${record.window.start}—${record.window.end}（北京时间），到时自动继续。`; emit();
   };
   const retry = async (taskId = problem?.taskId, courseId = problem?.courseId, initiator = null) => {
     logPlayback('retry-start', { mode: 'manual' });
@@ -1967,11 +1738,9 @@ function createController(options) {
       if (!item?.courses.some(course => course.id === courseId)) return false;
       item.skipped = item.skipped.filter(id => id !== courseId);
       if (!item.recheck?.includes(courseId)) item.done = item.done.filter(id => id !== courseId);
-      item.deferred = (item.deferred || []).filter(entry => entry.courseId !== courseId);
       item.courses.find(course => course.id === courseId).selected = true;
       record.activeTaskId = item.id; item.current = courseId; problem = null;
       if (!persist()) return false;
-      // Start under the lock already held by the queue edit.
       return start({ taskId, courseId }, initiator);
     }, true);
     logPlayback('retry-end', { mode: 'manual', outcome: started ? 'started' : 'not-started' });
@@ -2004,7 +1773,6 @@ function createController(options) {
     if (destroyed || status !== 'running' || mediaHealth !== health || health.request !== request) return;
     try {
       refreshVisibility();
-      if (!isWithinWindow(now(), record.window)) { waitWindow(); return; }
       if (!verify()) return;
       const latest = adapter.read();
       if (pauseForRelearn(latest, current)) return;
@@ -2034,12 +1802,12 @@ function createController(options) {
     const delta = readProgress(page, health);
     if (!delta) return false;
     const source = health.source || 'unattributed';
-    if (health.request || health.pauseSince !== null || recovery || milliseconds() >= health.sampleAt) {
+    if (health.request || health.pauseSince !== null || milliseconds() >= health.sampleAt) {
       logPlayback('progress', { delta: Math.round(delta * 1000) / 1000, source });
       health.sampleAt = milliseconds() + 10000;
     }
     if (health.request) endMediaRequest('progress', 'current-time-advanced');
-    else if (health.pauseSince !== null || recovery) {
+    else if (health.pauseSince !== null) {
       logPlayback('recovery-result', { mode: 'resume', outcome: 'progress', reason: 'observed-resume', source });
     }
     if (health.failures) {
@@ -2047,7 +1815,6 @@ function createController(options) {
       health.failures = 0;
       logPlayback('failure-count', { counter: 'resume', previous, reason: 'current-time-advanced' });
     }
-    clearCourseRetries('current-time-advanced');
     if (gesturePlayback) {
       gesturePlayback = null;
       message = '正在按平台课节状态连续学习。';
@@ -2055,8 +1822,7 @@ function createController(options) {
     health.nextAt = 0;
     health.pauseSince = null;
     health.userPaused = false;
-    if (recovery) endCourseRetry('playback-confirmed');
-    if (message.startsWith('播放已暂停，正在自动恢复播放') || message.startsWith('播放器已手动暂停') || message.includes('正在等待重试')) {
+    if (message.startsWith('播放已暂停，正在恢复播放') || message.startsWith('播放器已手动暂停')) {
       message = '正在按平台课节状态连续学习。';
     }
     return true;
@@ -2112,22 +1878,9 @@ function createController(options) {
     attention.confirming = true;
     const source = attention.source || 'unattributed';
     logPlayback('progress', { delta: Math.round(delta * 1000) / 1000, source });
-    if (attention.deferredReason) {
-      const removed = await edit(() => {
-        const latest = adapter.read();
-        if (playbackAttention !== attention || !canObservePlayback(latest, current) || !samePlayer(latest, attention)
-          || latest.media.paused || latest.media.ended) return false;
-        const deferred = task.deferred.filter(item => item.courseId !== attention.courseId || item.reason !== attention.deferredReason);
-        if (deferred.length === task.deferred.length) return false;
-        task.deferred = deferred;
-        return persist();
-      });
-      if (!removed) { logPlayback('attention-clear-blocked', { trigger: attention.trigger }); return; }
-    }
     if (playbackAttention !== attention || status !== 'paused') return;
     playbackAttention = null;
     if (problem?.taskId === attention.taskId && problem.courseId === attention.courseId) problem = null;
-    clearCourseRetries('manual-playback-confirmed');
     logPlayback('intervention-cleared', { trigger: attention.trigger, source });
     message = '播放器已恢复播放。助手队列仍暂停。';
     emit();
@@ -2139,13 +1892,12 @@ function createController(options) {
     health.request = attempt;
     if (gesturePlayback) gesturePlayback.ready = null;
     if (gesture) message = '正在确认当前课节播放。';
-    else if (resume && visibility === 'visible') message = `播放已暂停，正在自动恢复播放（${health.failures + 1}/3）。`;
-    logPlayback('play-attempt', { mode: resume ? 'resume' : 'start', muteRequested: record.automation.mute,
+    else if (resume && visibility === 'visible') message = `播放已暂停，正在恢复播放（${health.failures + 1}/3）。`;
+    logPlayback('play-attempt', { mode: resume ? 'resume' : 'start',
       source: 'assistant', initiator, gesture });
     const expected = { route: page.route, sectionId: health.sectionId, playerId: health.playerId, initiator, gesture,
       onCall: fields => logPlayback('play-call', fields), onNativeError: name => { attempt.nativeError = name; } };
-    // The adapter calls the native method before it awaits its Promise.
-    Promise.resolve(adapter.playCurrentMedia(record.automation.mute, expected)).then(
+    Promise.resolve(adapter.playCurrentMedia(expected)).then(
       success => settleMediaRequest(health, attempt, current, success ? 'accepted' : 'refused'),
       () => settleMediaRequest(health, attempt, current, 'rejected'),
     );
@@ -2162,14 +1914,13 @@ function createController(options) {
   };
   const playFromGesture = event => {
     const offered = gesturePlayback?.ready;
-    if (!offered || status !== 'running' || destroyed || recovery || !held || !mediaHealth || mediaHealth.request) return false;
+    if (!offered || status !== 'running' || destroyed || !held || !mediaHealth || mediaHealth.request) return false;
     refreshVisibility();
     if (event?.isTrusted !== true || adapter.userActivation?.() === false || visibility !== 'visible') {
       logPlayback('gesture-ignored', { initiator: gesturePlayback.initiator, trusted: event?.isTrusted === true,
         userActivation: adapter.userActivation?.() ?? null });
       return false;
     }
-    if (!isWithinWindow(now(), record.window)) { waitWindow(); return false; }
     if (!verify()) return false;
     const current = queue().find(course => course.id === task.current);
     if (!current) return false;
@@ -2204,9 +1955,10 @@ function createController(options) {
     observeProgress(page, health);
     if (health.userPaused) return;
     if (page.online === false) return;
+    // Only control or recover playback while the study page is visible in the foreground.
+    if (visibility !== 'visible') return;
     const request = health.request;
     if (request) {
-      if (visibility !== 'visible') return;
       const timeout = request.result === 'pending' || !media.paused ? wdControllerPlayTimeout : wdControllerProgressTimeout;
       if (at - Math.max(request.since, visibleSince, request.unpausedSince ?? -Infinity) < timeout) return;
       if (request.nativeError === 'NotAllowedError' && media.paused) {
@@ -2230,12 +1982,12 @@ function createController(options) {
       }
       if (!request.resume) {
         const summary = ({ pending: '播放请求超时。', refused: '浏览器未能自动播放。', rejected: '播放失败。' })[request.result] || '播放未能推进。';
-        recover(summary, { reopen: false, cause: reason, playback: page });
+        failAndPause(summary, { reopen: false, cause: reason, playback: page });
         return;
       }
       if (health.failures > wdControllerResumeBackoff.length) {
         rememberPlaybackAttention(page, 'resume-exhausted');
-        stop('自动恢复播放连续 3 次未能推进，请在当前页检查播放器后继续。');
+        stop('恢复播放连续 3 次未能推进，请在当前页检查播放器后继续。');
         return;
       }
       health.nextAt = at + wdControllerResumeBackoff[health.failures - 1];
@@ -2247,19 +1999,13 @@ function createController(options) {
     }
     if (at < health.nextAt) return;
     if (gesturePlayback) { offerGesture(page, health); return; }
-    if (visibility === 'hidden') {
-      if (attemptedWhileHidden) return;
-      attemptedWhileHidden = true;
-    } else if (health.started && at - Math.max(health.pauseSince ?? at, visibleSince) < wdControllerPauseGrace) return;
+    if (health.started && at - Math.max(health.pauseSince ?? at, visibleSince) < wdControllerPauseGrace) return;
 
-    beginPlayback(page, current, health, health.started ? 'automatic-resume' : 'queue-start');
+    beginPlayback(page, current, health, health.started ? 'foreground-resume' : 'queue-start');
   };
   const tick = async (signal = null) => {
     refreshVisibility();
-    if (restorePending && !destroyed) { restorePending = false; await start({ taskId: record.activeTaskId, courseId: task?.current }); if (status === 'paused' && timer !== null) { unschedule(timer); timer = null; } return; }
-    // Boundary and ownership checks also run while a media.play promise is pending.
-    if (destroyed || !['running', 'preparing', 'waiting'].includes(status)) return;
-    if (status === 'running' && !isWithinWindow(now(), record.window)) { waitWindow(); return; }
+    if (destroyed || !['running', 'preparing'].includes(status)) return;
     if (!verify()) return;
     try { lease(); } catch (error) { storageError(error); return; }
     if (ticking) return;
@@ -2278,26 +2024,6 @@ function createController(options) {
       if (page.kind === 'login' || page.kind === 'study-error') {
         logPlayback('platform-stop', { source: 'platform', trigger: page.kind === 'login' ? 'login' : page.errorCode === '1' ? 'other-window' : 'study-restriction' });
         stop(page.kind === 'login' ? '登录已失效，请重新登录后继续。' : page.errorCode === '1' ? '其他学习窗口已接管播放，请关闭其他窗口后手动继续。' : '平台学习限制提示，请在当前页面处理后继续。'); notify(message); return;
-      }
-      if (status === 'waiting') {
-        if (isWithinWindow(now(), record.window)) { status = 'running'; needOpen = true; watchMedia(); message = '已进入学习时段，正在继续队列。'; emit(); }
-        return;
-      }
-      if (status === 'running' && record.automation.enabled && page.online === false) {
-        if (!recovery?.network) {
-          generation += 1;
-          endCourseRetry('offline');
-          clearMediaHealth('offline');
-          pending = grace = loading = confirmWait = sectionConfirm = null;
-          if (ownsCurrentLearningPage()) {
-            pauseOwnedMedia('offline');
-            if (adapter.leaveLearning(task.subject.route) === false) { stop('断网后未能退出学习页，请手动退出。'); notify(message); return; }
-            lastOwnedPage = null;
-          }
-          recovery = { network: true, before: adapter.read().route };
-          message = '网络已断开，等待网络恢复后继续；当前课程未计为完成。'; emit();
-        }
-        return;
       }
       if (status === 'preparing') {
         if (preparing.stage === 'subject' && page.relearn?.manualRequired && page.subjectId === preparing.candidate.id && ['subject', 'subject-relearn'].includes(page.kind)) {
@@ -2326,24 +2052,6 @@ function createController(options) {
       if (!current) { stop('当前课程不在已选清单中。', true); return; }
       if (pauseForRelearn(page, current)) return;
       observeMediaSignal(page, signal, mediaHealth);
-      if (recovery?.reopen === false && mediaHealth && mediaHealth.sectionId === page.activeSectionId && canObservePlayback(page, current)) {
-        trackPlayer(page, mediaHealth.key, signal);
-        observeProgress(page, mediaHealth);
-        if (mediaHealth.userPaused) return;
-      }
-      if (recovery) {
-        const onTarget = matchesCourse(page, current);
-        const onExpectedSubject = recovery.reopen !== false && page.route === task.subject.route;
-        if (page.route !== recovery.before && !onExpectedSubject && !onTarget) { stop('页面已离开目标课程，请确认后重新开始。'); return; }
-        if (!recovery.network && (visibility !== 'visible' || milliseconds() < recovery.until)) return;
-        endCourseRetry(onTarget ? 'in-place' : 'reopen');
-        if (!onTarget) {
-          message = '正在重新进入课程。';
-          action(() => adapter.openCourse(current), { kind: 'course', id: current.id, before: page.route });
-          return;
-        }
-        message = '正在按平台课节状态连续学习。';
-      }
       if (needOpen) {
         needOpen = false;
         if (!matchesCourse(page, current)) { action(() => adapter.openCourse(current), { kind: 'course', id: current.id, before: page.route }); return; }
@@ -2351,13 +2059,12 @@ function createController(options) {
       if (pending) {
         const onTarget = matchesCourse(page, current);
         if (onTarget && pending.kind === 'course') {
-          // The hash changes before the SPA mounts the new course and its player.
           pending.arrivedAt ??= milliseconds();
         } else if (onTarget && page.activeSectionId === pending.id) {
           pending = null;
         } else {
           if (!onTarget && (pending.arrivedAt !== undefined || page.route !== pending.before)) { stop('页面已离开目标课程，请确认后重新开始。'); return; }
-          if (visibility === 'visible' && milliseconds() - Math.max(pending.since, visibleSince) >= 30000) recover('页面切换超时。', { cause: 'navigation-timeout' });
+          if (visibility === 'visible' && milliseconds() - Math.max(pending.since, visibleSince) >= 30000) failAndPause('页面切换超时。', { cause: 'navigation-timeout' });
           return;
         }
       }
@@ -2370,13 +2077,11 @@ function createController(options) {
         if (isDone(task, current.id) && next && page.subjectId === entry.item.subject?.id && page.courseId === next.id && page.route === next.route) { nextCourse(page); return; }
         const nativeNext = task.courses[task.courses.findIndex(course => course.id === current.id) + 1];
         if (isDone(task, current.id) && grace?.key === `course:${current.id}` && next && nativeNext && matchesCourse(page, nativeNext)) {
-          // The site advanced within the just-completed course's subject before applying the new queue order.
           pauseOwnedMedia('course-changed'); nextCourse(page); return;
         }
         stop('页面已离开目标课程，请确认后重新开始。'); return;
       }
       lastOwnedPage = { taskId: task.id, courseId: current.id, route: page.route };
-      muteCourse(current);
       if (isDone(task, current.id)) {
         if (!grace || milliseconds() - grace.since >= 6000) nextCourse(page);
         return;
@@ -2424,9 +2129,8 @@ function createController(options) {
       if (!needsPlayer || !page.media) clearMediaHealth('player-unavailable');
       if (pending?.kind === 'course' && (!needsPlayer || (page.media && page.mediaReady !== false))) {
         pending = null;
-        if (message === '正在重新进入课程。') message = '正在按平台课节状态连续学习。';
       }
-      if (decision.type === 'manual') { confirmWait = null; if (record.automation.enabled) deferCurrent('此课节需要人工处理，请完成后重试。'); else { stop('此课节需要人工处理，请在当前页面完成后再继续。'); notify(message); } return; }
+      if (decision.type === 'manual') { confirmWait = null; stop('此课节需要人工处理，请在当前页面完成后再继续。'); notify(message); return; }
       if (decision.type === 'course-complete') {
         confirmWait = null;
         if (!task.done.includes(current.id)) task.done.push(current.id);
@@ -2452,9 +2156,8 @@ function createController(options) {
             confirmWait = null;
             loading = null;
             const countText = page.mediaTarget?.count ? `（${page.mediaTarget.count} 个）` : '';
-            const reason = `检测到多个原生媒体播放器${countText}，无法确定当前课节目标播放器；已停止自动媒体操作，请检查页面后手动处理。`;
-            if (record.automation.enabled) deferCurrent(reason);
-            else { stop(reason, false); notify(message); }
+            stop(`检测到多个原生媒体播放器${countText}，无法确定当前课节目标播放器；已停止自动媒体操作，请检查页面后手动处理。`, false);
+            notify(message);
             return;
           }
           if (!page.media) { confirmWait = null; waitFor(`player:${active.id}`, '未识别本页媒体播放器'); return; }
@@ -2472,10 +2175,9 @@ function createController(options) {
               confirmWait = { key, since: milliseconds() };
               message = '媒体播放已结束，正在等待平台确认课节完成。';
             } else if (milliseconds() - confirmWait.since >= wdControllerEndedConfirmTimeout) {
-              const reason = '媒体播放结束后平台仍报未完成，等待平台确认超时（90秒）。';
               confirmWait = null;
-              if (record.automation.enabled) deferCurrent(reason);
-              else { stop(`${reason} 已暂停并退出学习页，请人工核对学时记录。`, true); notify(message); }
+              stop('媒体播放结束后平台仍报未完成，等待平台确认超时（90秒）。已暂停并退出学习页，请人工核对学时记录。', true);
+              notify(message);
             }
             return;
           }
@@ -2505,7 +2207,7 @@ function createController(options) {
     if (event === 'visibility') refreshVisibility();
     const signal = detail ? { event, ...detail } : null;
     const forPlayer = !mediaHealth || mediaHealth.playerId === signal?.id;
-    const needsSample = recovery || gesturePlayback || mediaHealth?.request || mediaHealth?.pauseSince != null;
+    const needsSample = gesturePlayback || mediaHealth?.request || mediaHealth?.pauseSince != null;
     const newPlayback = event === 'play' || event === 'playing';
     if (status === 'running' && (event === 'visibility' || newPlayback || (forPlayer && (event !== 'timeupdate' || needsSample)))) {
       void tick(signal);
@@ -2516,12 +2218,11 @@ function createController(options) {
         if (playbackAttention) void observePlaybackAttention(page, signal).catch(() => logPlayback('attention-clear-blocked'));
         else observeMediaSignal(page, signal);
       } catch { /* A player update must never interrupt manual playback. */ }
-    } else if (event === 'visibility' && ['preparing', 'waiting'].includes(status)) void tick();
+    } else if (event === 'visibility' && status === 'preparing') void tick();
   }) || null;
-  if (!blocked && record?.automation.enabled && record.automation.resumeOnReload && record.runRequested) { restorePending = true; message = '正在准备恢复上次开始的队列。'; watch(); }
   return {
     getState, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    search, chooseCandidate, collectDraft, draftSetSelection, selectCourses, addDraft, discardDraft, setSelection, setTaskMode, recheckCompleted, refreshTask, removeTask, clearCompletedTasks, moveTask, setWindow, setAutomation,
+    search, chooseCandidate, collectDraft, draftSetSelection, selectCourses, addDraft, discardDraft, setSelection, setTaskMode, recheckCompleted, refreshTask, removeTask, clearCompletedTasks, moveTask,
     start, pause, retry, skipCurrent, playFromGesture, tick,
     setPlaybackLogging, getPlaybackLogText: playbackLog.text,
     diagnose() {
@@ -2543,7 +2244,7 @@ function createController(options) {
       }
       return diagnostic;
     },
-    destroy({ preserveRun = false } = {}) { if (destroyed) return; const keep = preserveRun && record?.automation.enabled && record.automation.resumeOnReload && ['running', 'waiting'].includes(status); stopPlaybackWatch?.(); stop('面板已关闭，任务已暂停。', true, false, keep); destroyed = true; listeners.clear(); },
+    destroy() { if (destroyed) return; stopPlaybackWatch?.(); stop('面板已关闭，任务已暂停。', true, false); destroyed = true; listeners.clear(); },
   };
 }
 
@@ -6254,7 +5955,7 @@ async function collectCourseSubtitles({ win, pageWin = win, scope = 'course', se
   };
 }
 
-function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queueRunning = false, unmute = false, autoMuteEnabled = false, expectedCourseId = null } = {}) {
+function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queueRunning = false, unmute = false, expectedCourseId = null } = {}) {
   const secNum = Number(seconds);
   if (!Number.isFinite(secNum) || secNum < 0) {
     return { ok: false, degraded: true, message: '无效的时间点，无法定位。' };
@@ -6287,7 +5988,7 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
         ok: false,
         notOnSection: true,
         degraded: true,
-        message: `当前播放器不在本课节，且自动学习运行中不自动切节；请暂停后切换到对应课节定位至 ${timeText}。`,
+        message: `当前播放器不在本课节，且连续学习进行中不自动切节；请暂停后切换到对应课节定位至 ${timeText}。`,
       };
     }
     if (typeof adapter?.selectSection === 'function' && adapter.selectSection(sectionId)) {
@@ -6308,15 +6009,7 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
   }
 
   const applyUnmuteIfRequested = () => {
-    if (!unmute) return { unmuted: false, muteProtected: false, suffix: '' };
-    // Never break silent hang-course state machine while auto queue is running with auto-mute enabled!
-    if (queueRunning && autoMuteEnabled) {
-      return {
-        unmuted: false,
-        muteProtected: true,
-        suffix: '；自动静音挂课运行中，为保护挂课策略已保持静音（如需听声请先暂停挂课或关闭自动静音）',
-      };
-    }
+    if (!unmute) return { unmuted: false, suffix: '' };
     let didUnmute = false;
     try {
       const vjs = resolveActiveVjsPlayer(pageWin, doc)?.player;
@@ -6340,8 +6033,8 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
       }
     } catch { /* ignore */ }
     return didUnmute
-      ? { unmuted: true, muteProtected: false, suffix: '并已开声' }
-      : { unmuted: false, muteProtected: false, suffix: '（未检测到可开声媒体，请手动取消静音）' };
+      ? { unmuted: true, suffix: '并已开声' }
+      : { unmuted: false, suffix: '（未检测到可开声媒体，请手动取消静音）' };
   };
 
   // 1. Platform native askbar event bus (verified in study.js: seekHighlightPoint -> study.player.seek)
@@ -6349,7 +6042,7 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
     if (typeof pageWin?.app?.askbar?.trigger === 'function') {
       pageWin.app.askbar.trigger('study.player.seek', secNum);
       const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'askbar', unmuted: audio.unmuted, muteProtected: audio.muteProtected, message: `已定位播放至 ${timeText}${audio.suffix}` };
+      return { ok: true, method: 'askbar', unmuted: audio.unmuted, message: `已定位播放至 ${timeText}${audio.suffix}` };
     }
   } catch { /* fall through */ }
 
@@ -6359,7 +6052,7 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
     if (vjs && typeof vjs.currentTime === 'function') {
       vjs.currentTime(secNum);
       const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'videojs', unmuted: audio.unmuted, muteProtected: audio.muteProtected, message: `已定位播放器至 ${timeText}${audio.suffix}` };
+      return { ok: true, method: 'videojs', unmuted: audio.unmuted, message: `已定位播放器至 ${timeText}${audio.suffix}` };
     }
   } catch { /* fall through */ }
 
@@ -6369,7 +6062,7 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
     if (media && Number.isFinite(media.duration || 0)) {
       media.currentTime = secNum;
       const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'html5-media', unmuted: audio.unmuted, muteProtected: audio.muteProtected, message: `已定位媒体至 ${timeText}${audio.suffix}` };
+      return { ok: true, method: 'html5-media', unmuted: audio.unmuted, message: `已定位媒体至 ${timeText}${audio.suffix}` };
     }
   } catch { /* fall through */ }
 
@@ -9619,8 +9312,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
           message: '当前不在该课程播放页，可点击前往该课程后再跳播。',
         };
       }
-      const queueRunning = Boolean(state && ['running', 'preparing', 'waiting'].includes(state.status));
-      const autoMuteEnabled = state?.automation?.mute !== false;
+      const queueRunning = Boolean(state && ['running', 'preparing'].includes(state.status));
       return seekCourseTime({
         win,
         pageWin,
@@ -9629,7 +9321,6 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
         seconds,
         queueRunning,
         unmute,
-        autoMuteEnabled,
         expectedCourseId: targetCid,
       });
     },
@@ -11796,12 +11487,11 @@ function createPanel(win, controller, version, knowledge = null) {
   const headerButtons = element('div', '', headline); headerButtons.className = 'row';
   const busy = new Set(); const editors = new Set(); let adding = false; let starting = false; let reordering = false; let draggedTaskId = null;
   let panelTab = 'queue';
-  let pendingRemoveId = null; let pendingRemoveTimer = null; let windowSavedTimer = null; let copyDiagTimer = null;
+  let pendingRemoveId = null; let pendingRemoveTimer = null; let copyDiagTimer = null;
   let latest = controller.getState();
   const clearRemoveConfirm = () => { if (pendingRemoveTimer !== null) { win.clearTimeout(pendingRemoveTimer); pendingRemoveTimer = null; } pendingRemoveId = null; };
   const clearTimers = () => {
     clearRemoveConfirm();
-    if (windowSavedTimer !== null) { win.clearTimeout(windowSavedTimer); windowSavedTimer = null; }
     if (copyDiagTimer !== null) { win.clearTimeout(copyDiagTimer); copyDiagTimer = null; }
   };
   const button = (action, text, parent, handler, edit = true) => {
@@ -11843,7 +11533,7 @@ function createPanel(win, controller, version, knowledge = null) {
   const closeUiError = element('button', '×', uiErrorBox); closeUiError.type = 'button'; closeUiError.className = 'ghost'; closeUiError.setAttribute('aria-label', '关闭提示');
   closeUiError.addEventListener('click', () => { uiErrorBox.hidden = true; uiErrorText.textContent = ''; });
   const showUiError = text => { uiErrorText.textContent = text; uiErrorBox.hidden = false; body.scrollTop = 0; };
-  const isRunning = state => ['running', 'preparing', 'waiting'].includes(state.status) || state.phase === 'resuming';
+  const isRunning = state => ['running', 'preparing'].includes(state.status);
   const runButton = button('run-toggle', '开始', headerButtons, () => isRunning(controller.getState()) ? controller.pause() : startQueue(), false);
   const toggle = button('toggle', '展开', headerButtons, () => setOpen(body.hidden), false); toggle.setAttribute('aria-expanded', 'false');
   const playGesture = button('play-current', '播放当前课节', header, event => controller.playFromGesture(event), false);
@@ -11914,59 +11604,11 @@ function createPanel(win, controller, version, knowledge = null) {
   // Tab 3 Pane: AI 配置 (独立一屏，默认只显 4 项，Base URL 与请求通道收进高级选项)
   const aiPane = element('div', '', body); aiPane.className = 'panel-pane'; aiPane.dataset.panelPane = 'ai'; aiPane.hidden = true;
 
-  // Tab 3 Pane: 设置 (挂课规则 + 外观主题 + 诊断与版本)
+  // Tab 4 Pane: 设置 (外观主题 + 诊断与版本)
   const settingsPane = element('div', '', body); settingsPane.className = 'panel-pane'; settingsPane.dataset.panelPane = 'settings'; settingsPane.dataset.settings = ''; settingsPane.hidden = true;
   const settingsSheet = element('div', '', settingsPane); settingsSheet.className = 'settings-sheet';
-  const runningEditHint = element('p', '运行中仅可查看，暂停后可修改。', settingsSheet); runningEditHint.className = 'settings-lock-note'; runningEditHint.hidden = true;
 
-  // Group 1: 挂课与学习
-  const windowGroup = element('div', '', settingsSheet); windowGroup.className = 'settings-group'; windowGroup.dataset.settingsGroup = 'study';
-  const windowHeadRow = element('div', '', windowGroup); windowHeadRow.className = 'settings-head-row';
-  element('p', '挂课与时段（北京时间）', windowHeadRow).className = 'settings-title';
-  const settingsSummary = element('span', '09:00–24:00', windowHeadRow); settingsSummary.className = 'settings-sub-summary'; settingsSummary.dataset.settingsSummary = '';
-  const windowRow = element('div', '', windowGroup); windowRow.className = 'row';
-  const fields = { start: labelInput('开始时间', 'start', windowRow), end: labelInput('结束时间', 'end', windowRow) };
-  fields.start.placeholder = '09:00'; fields.end.placeholder = '24:00';
-  const dirty = new Set(); for (const [name, field] of Object.entries(fields)) field.addEventListener('input', () => dirty.add(name));
-  const windowActions = element('div', '', windowGroup); windowActions.className = 'buttons';
-  const saveWindowButton = button('save-window', '保存', windowActions, async () => {
-    if (await saveWindow()) {
-      saveWindowButton.textContent = '已保存';
-      if (windowSavedTimer !== null) win.clearTimeout(windowSavedTimer);
-      windowSavedTimer = win.setTimeout(() => { windowSavedTimer = null; saveWindowButton.textContent = '保存'; }, 2000);
-    }
-  });
-  saveWindowButton.className = 'primary';
-  const resetWindowButton = button('reset-window', '恢复默认', windowActions, async () => {
-    fields.start.value = '09:00';
-    fields.end.value = '24:00';
-    dirty.clear();
-    if (await controller.setWindow({ start: '09:00', end: '24:00' })) {
-      resetWindowButton.textContent = '已恢复';
-      if (windowSavedTimer !== null) win.clearTimeout(windowSavedTimer);
-      windowSavedTimer = win.setTimeout(() => { windowSavedTimer = null; resetWindowButton.textContent = '恢复默认'; }, 2000);
-    }
-  });
-  resetWindowButton.className = 'ghost';
-  function automaticInput(name, caption, parent) {
-    const label = element('label', '', parent); label.className = 'check-row';
-    const input = element('input', '', label); input.type = 'checkbox'; input.name = name; editors.add(input);
-    element('span', caption, label);
-    input.addEventListener('change', async () => {
-      if (input.disabled) return;
-      busy.add(input); input.disabled = true;
-      try { await controller.setAutomation({ enabled: automatic.checked, resumeOnReload: automatic.checked && resumeOnReload.checked, mute: mute.checked }); }
-      catch { showUiError('自动设置保存失败，请重试。'); }
-      finally { busy.delete(input); render(controller.getState()); }
-    }); return input;
-  }
-  const mute = automaticInput('mute', '自动静音课程', windowGroup);
-  mute.title = '开启期间持续静音；需要声音时请暂停后关闭。';
-  const automatic = automaticInput('automatic', '异常自动重试并跳过人工课', windowGroup);
-  const resumeOnReload = automaticInput('resumeOnReload', '刷新页面后自动恢复队列', windowGroup);
-  const autoHint = element('small', '需保持页面打开；手动暂停将停止续学。', windowGroup); autoHint.className = 'muted'; autoHint.hidden = true;
-
-  // Group 2: 外观（分段单选条，一键切换）
+  // Group 1: 外观（分段单选条，一键切换）
   const themeGroup = element('div', '', settingsSheet); themeGroup.className = 'settings-group'; themeGroup.dataset.settingsGroup = 'appearance';
   element('p', '外观主题', themeGroup).className = 'settings-title';
   const themeSeg = element('div', '', themeGroup); themeSeg.className = 'theme-seg'; themeSeg.dataset.themeSeg = ''; themeSeg.setAttribute('role', 'group'); themeSeg.setAttribute('aria-label', '界面主题');
@@ -14553,22 +14195,22 @@ function createPanel(win, controller, version, knowledge = null) {
   };
   const eligible = task => task.courses.filter(course => course.selected && (task.scope === 'all' || course.required));
   const isDone = (task, id) => Boolean(task?.done.includes(id) && !task.recheck?.includes(id));
-  const counts = task => { const selected = eligible(task); return { selected: selected.length, done: selected.filter(course => isDone(task, course.id)).length, skipped: selected.filter(course => task.skipped.includes(course.id)).length, deferred: task.deferred?.length || 0 }; };
+  const counts = task => { const selected = eligible(task); return { selected: selected.length, done: selected.filter(course => isDone(task, course.id)).length, skipped: selected.filter(course => task.skipped.includes(course.id)).length }; };
   const completeTask = isTaskComplete;
   const currentTask = (task, state = latest) => {
     if (!task?.subject || task.id !== state.activeTaskId || completeTask(task) || ['complete', 'preparing'].includes(state.status)) return false;
     const selected = eligible(task);
-    return Boolean(selected.length && (state.currentCourseId ? selected.some(course => course.id === state.currentCourseId && (state.status === 'running' || !isDone(task, course.id)) && !task.skipped.includes(course.id) && !task.deferred?.some(entry => entry.courseId === course.id)) : ['running', 'waiting'].includes(state.status) || state.phase === 'resuming'));
+    return Boolean(selected.length && (state.currentCourseId ? selected.some(course => course.id === state.currentCourseId && (state.status === 'running' || !isDone(task, course.id)) && !task.skipped.includes(course.id)) : state.status === 'running'));
   };
   const sortableTasks = () => latest.tasks.filter(task => !completeTask(task));
-  const phaseLabels = { paused: '已暂停', preparing: '正在准备', running: '学习中', complete: '已完成', retrying: '正在重试', waiting: '等待学习时段', offline: '等待网络', resuming: '正在恢复', confirming: '等待平台确认' };
+  const phaseLabels = { paused: '已暂停', preparing: '正在准备', running: '学习中', complete: '已完成', confirming: '等待平台确认' };
   const phaseLabel = state => phaseLabels[state.phase || state.status] || '等待确认';
   const playbackFor = (item, courseId) => {
     const value = latest.currentPlayback;
-    return currentTask(item) && latest.status === 'running' && !['retrying', 'offline', 'resuming'].includes(latest.phase) && value?.taskId === item.id && value.courseId === courseId ? value : null;
+    return currentTask(item) && latest.status === 'running' && value?.taskId === item.id && value.courseId === courseId ? value : null;
   };
   const executionLabel = (item, courseId = latest.currentCourseId) => {
-    if (latest.status !== 'running' || ['retrying', 'offline', 'resuming'].includes(latest.phase)) return latest.status === 'paused' ? '当前' : phaseLabel(latest);
+    if (latest.status !== 'running') return latest.status === 'paused' ? '当前' : phaseLabel(latest);
     if (isDone(item, courseId)) return '正在切换课程';
     const playback = playbackFor(item, courseId);
     if (playback) return playback.ended ? '等待平台确认完成' : playback.paused ? '正在准备播放' : '正在播放';
@@ -14578,32 +14220,25 @@ function createPanel(win, controller, version, knowledge = null) {
   const playbackText = value => Number.isFinite(value?.currentTime) && Number.isFinite(value?.duration) && value.currentTime >= 0 && value.duration > 0 ? `${clock(Math.min(value.currentTime, value.duration))} / ${clock(value.duration)}` : '';
   const quietMessages = new Set([
     '已暂停', '已完成', '执行中', '学习中',
-    '已暂停，确认配置和课程后点击开始。', '已暂停，继续学习需手动点击开始。',
+    '已暂停，确认课程后点击开始。', '已暂停，确认配置和课程后点击开始。', '已暂停，继续学习需手动点击开始。',
     '正在按平台课节状态连续学习。', '等待平台确认当前课节完成。',
-    '所选课程已全部完成。', '已进入学习时段，正在继续队列。', '正在重新进入课程。',
+    '所选课程已全部完成。',
     '已读取待添加清单，请核对课程勾选后添加。',
     '请点击确认要学习的专题。', '请点击确认要学习的专区。',
     '有待学课程，请手动点击开始继续。',
   ]);
-  const saveWindow = async () => {
-    const next = { start: fields.start.value.trim(), end: fields.end.value.trim() };
-    if (JSON.stringify(next) !== JSON.stringify(controller.getState().window) && !await controller.setWindow(next)) return false;
-    dirty.clear(); return true;
-  };
-  const hasRunHistory = state => Boolean(state.currentCourseId) || state.tasks.some(item => item.current || item.done.length || item.skipped.length || item.deferred?.length);
+  const hasRunHistory = state => Boolean(state.currentCourseId) || state.tasks.some(item => item.current || item.done.length || item.skipped.length);
   const startQueue = async () => {
     if (starting) return;
     starting = true; render(controller.getState());
     const continuing = hasRunHistory(controller.getState());
     try {
-      if (await saveWindow()) {
-        if (continuing) await controller.start(null, 'panel-continue');
-        else await controller.start();
-      }
+      if (continuing) await controller.start(null, 'panel-continue');
+      else await controller.start();
     }
     finally { starting = false; render(controller.getState()); }
   };
-  const canSort = () => !reordering && !starting && !latest.unavailable && latest.status !== 'preparing' && latest.phase !== 'resuming';
+  const canSort = () => !reordering && !starting && !latest.unavailable && latest.status !== 'preparing';
   const moveDisplayedTask = async (id, index) => {
     if (!canSort()) return;
     reordering = true; render(controller.getState());
@@ -14693,26 +14328,25 @@ function createPanel(win, controller, version, knowledge = null) {
       const recheck = item?.recheck?.includes(course.id);
       const current = item && currentTask(item) && latest.currentCourseId === course.id && !isDone(item, course.id);
       const done = !current && !recheck && (isDone(item, course.id) || course.status === 'completed'); const skipped = item?.skipped.includes(course.id);
-      const deferred = item?.deferred?.find(entry => entry.courseId === course.id);
-      const status = deferred ? `待处理：${deferred.reason.replace(/[。.]$/u, '')}` : skipped ? '已跳过' : current ? (latest.status === 'paused' ? '当前课程' : executionLabel(item, course.id)) : recheck ? '待复查课节' : isDone(item, course.id) ? '已完成' : ({ completed: '已完成', learning: '学习中', 'not-started': '未开始', unknown: '待确认' }[course.status] || '待确认');
-      row.label.dataset.state = current ? 'active' : deferred || skipped ? 'attention' : done ? 'completed' : 'pending';
+      const status = skipped ? '已跳过' : current ? (latest.status === 'paused' ? '当前课程' : executionLabel(item, course.id)) : recheck ? '待复查课节' : isDone(item, course.id) ? '已完成' : ({ completed: '已完成', learning: '学习中', 'not-started': '未开始', unknown: '待确认' }[course.status] || '待确认');
+      row.label.dataset.state = current ? 'active' : skipped ? 'attention' : done ? 'completed' : 'pending';
       const playback = current ? playbackFor(item, course.id) : null; const timeText = playbackText(playback);
       row.time.textContent = timeText; row.time.hidden = !timeText; row.playback.hidden = !timeText;
       row.playback.max = timeText ? playback.duration : 1; row.playback.value = timeText ? Math.min(playback.currentTime, playback.duration) : 0;
       row.caption.textContent = course.title; row.caption.title = course.title;
       const reqTag = course.required ? '必修' : '选修';
-      row.meta.textContent = deferred ? `${reqTag} · ${status}` : `${status} · ${reqTag}`; row.input.checked = course.selected;
+      row.meta.textContent = `${status} · ${reqTag}`; row.input.checked = course.selected;
       row.section.textContent = current && latest.currentSectionTitle ? `课节 · ${latest.currentSectionTitle}` : ''; row.section.title = latest.currentSectionTitle || ''; row.section.hidden = !row.section.textContent;
-      row.input.disabled = latest.unavailable || ['running', 'preparing', 'waiting'].includes(latest.status) || Boolean(item?.scope === 'required' && !course.required);
+      row.input.disabled = latest.unavailable || ['running', 'preparing'].includes(latest.status) || Boolean(item?.scope === 'required' && !course.required);
       row.input.dataset.legacyDisabled = String(Boolean(item?.scope === 'required' && !course.required));
-      if (row.retry) row.retry.hidden = !skipped && !deferred;
+      if (row.retry) row.retry.hidden = !skipped;
       if (row.guideBadge) {
         const liveCid = getLiveCourseId();
         updateCourseGuideBadge(row.guideBadge, course.id, { isLive: Boolean((liveCid && String(liveCid) === String(course.id)) || current) });
       }
-      const container = done && !skipped && !deferred ? view.completeList : view.pending;
+      const container = done && !skipped ? view.completeList : view.pending;
       if (row.label.parentNode !== container) container.append(row.label);
-      if (done && !skipped && !deferred) completedCount += 1;
+      if (done && !skipped) completedCount += 1;
       row.label.hidden = Boolean(query && !course.title.toLocaleLowerCase().includes(query));
       const isSelected = Boolean(course.selected && (item?.scope !== 'required' || course.required));
       if (isSelected) { selectedCount += 1; if (row.label.hidden) hiddenSelectedCount += 1; }
@@ -14805,7 +14439,7 @@ function createPanel(win, controller, version, knowledge = null) {
       view.remove.textContent = confirmingRemove ? '确认移出？' : '移出队列';
       view.remove.className = confirmingRemove ? 'danger danger-confirm' : 'danger';
       const total = counts(item);
-      const issues = [['待处理', total.deferred], ['跳过', item.skipped.length], ['待复查', item.recheck?.length || 0]].filter(([, count]) => count).map(([name, count]) => `${name} ${count}`);
+      const issues = [['跳过', item.skipped.length], ['待复查', item.recheck?.length || 0]].filter(([, count]) => count).map(([name, count]) => `${name} ${count}`);
       view.article.dataset.state = current ? 'active' : completed ? 'completed' : issues.length ? 'attention' : 'pending';
       const prioPrefix = !completed && sortable.length >= 2 ? `优先级 ${priorityIndex + 1} · ` : '';
       if (!item.subject) view.summary.textContent = '尚未读取专区，请移出后重新添加';
@@ -14836,8 +14470,8 @@ function createPanel(win, controller, version, knowledge = null) {
     latest = state;
     const running = isRunning(state);
     const active = state.tasks.find(item => item.id === state.activeTaskId);
-    const all = state.tasks.reduce((sum, task) => { const c = counts(task); return { done: sum.done + c.done, selected: sum.selected + c.selected, deferred: sum.deferred + c.deferred }; }, { done: 0, selected: 0, deferred: 0 });
-    progress.textContent = `${phaseLabels[state.phase || state.status] || state.status} · 总完成 ${all.done}/${all.selected} 门${all.deferred ? ` · 待处理 ${all.deferred}` : ''}`;
+    const all = state.tasks.reduce((sum, task) => { const c = counts(task); return { done: sum.done + c.done, selected: sum.selected + c.selected }; }, { done: 0, selected: 0 });
+    progress.textContent = `${phaseLabels[state.phase || state.status] || state.status} · 总完成 ${all.done}/${all.selected} 门`;
     compact.textContent = active?.courses.find(course => course.id === state.currentCourseId)?.title || ''; compact.title = compact.textContent; compact.hidden = !body.hidden || !compact.textContent;
     compactTime.textContent = active ? playbackText(playbackFor(active, state.currentCourseId)) : ''; compactTime.hidden = !body.hidden || !compactTime.textContent;
     const rawNotice = quietMessages.has(state.message) ? '' : String(state.message || '').replace(/有待学课程，请手动点击开始继续。$/u, '').trim();
@@ -14855,19 +14489,13 @@ function createPanel(win, controller, version, knowledge = null) {
     shell.dataset.collapsed = String(body.hidden);
     if (adding && panelTab !== 'queue') setPanelTab('queue');
     empty.hidden = state.tasks.length > 0;
-    for (const [name, field] of Object.entries(fields)) if (!dirty.has(name) && root.activeElement !== field) field.value = state.window[name];
     updateTasks(state);
     const signature = JSON.stringify(state.candidates);
     if (candidateSignature !== signature) { candidateSignature = signature; for (const control of candidates.querySelectorAll('button')) editors.delete(control); candidates.replaceChildren(); if (state.candidates.length) element('p', '选择要添加的专区：', candidates); for (const item of state.candidates) { const candidate = button(`candidate-${item.id}`, item.title, candidates, () => controller.chooseCandidate(item.id)); candidate.className = 'candidate'; } }
     candidates.hidden = !adding || Boolean(state.draft) || running || !state.candidates.length;
     if (state.draft) { draftTitle.textContent = state.draft.subject.title; updateCourses(draftCourses, state.draft.courses); }
     for (const control of editors) control.disabled = running || state.unavailable || control.dataset.legacyDisabled === 'true';
-    automatic.checked = state.automation?.enabled === true; resumeOnReload.checked = state.automation?.resumeOnReload === true; mute.checked = state.automation?.mute !== false;
-    resumeOnReload.disabled ||= !automatic.checked;
-    autoHint.hidden = !automatic.checked;
-    runningEditHint.hidden = !running;
-    settingsSummary.textContent = `${state.window.start}–${state.window.end}${automatic.checked ? ' · 自动' : ''}${mute.checked ? ' · 已静音' : ''}`;
-    shell.dataset.status = state.problem || state.phase === 'retrying' || state.phase === 'offline' ? 'attention' : running ? 'running' : 'idle';
+    shell.dataset.status = state.problem ? 'attention' : running ? 'running' : 'idle';
     for (const control of problemActions.querySelectorAll('button')) if (control !== leaveLearningButton) control.disabled ||= adding;
     const showLeave = !running && !adding && Boolean(state.onOwnedLearningPage);
     if (showLeave) {
@@ -14878,13 +14506,13 @@ function createPanel(win, controller, version, knowledge = null) {
     leaveLearningButton.disabled = !showLeave || state.unavailable;
     leaveBar.hidden = !showLeave || Boolean(state.problem);
     if (running || state.unavailable) clearRemoveConfirm();
-    const hasPending = state.tasks.some(item => item.subject && eligible(item).some(course => !isDone(item, course.id) && !item.skipped.includes(course.id) && !item.deferred?.some(entry => entry.courseId === course.id)));
+    const hasPending = state.tasks.some(item => item.subject && eligible(item).some(course => !isDone(item, course.id) && !item.skipped.includes(course.id)));
     const cannotStart = starting || state.unavailable || adding || Boolean(state.draft) || !hasPending;
     const hasStarted = hasRunHistory(state);
     const completedCount = state.tasks.filter(item => completeTask(item) && !(running && item.id === state.activeTaskId)).length;
     clearCompleted.textContent = `清除已完成（${completedCount}）`;
     clearCompleted.hidden = !completedCount;
-    clearCompleted.disabled = !completedCount || state.unavailable || state.status === 'preparing' || state.phase === 'resuming';
+    clearCompleted.disabled = !completedCount || state.unavailable || state.status === 'preparing';
     addButton.className = state.tasks.length === 0 ? 'primary' : '';
     addButton.title = running ? '暂停后可添加专区' : '';
     runButton.textContent = running ? '暂停' : state.status === 'complete' ? '已完成' : hasStarted ? '继续' : '开始';
@@ -14980,7 +14608,7 @@ function wdMainBootstrap(win) {
     gmRequest: typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null,
   });
   const panel = createPanel(win, controller, wdMainVersion, knowledge);
-  const destroy = event => { knowledge.abort(); controller.destroy({ preserveRun: event?.type === 'beforeunload' }); panel.destroy(); win.removeEventListener('beforeunload', destroy); delete win.__wangdaAssistantInstance; };
+  const destroy = () => { knowledge.abort(); controller.destroy(); panel.destroy(); win.removeEventListener('beforeunload', destroy); delete win.__wangdaAssistantInstance; };
   win.__wangdaAssistantInstance = { destroy };
   win.addEventListener('beforeunload', destroy);
   if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('打开网大助手', () => panel.open());

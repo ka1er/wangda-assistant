@@ -19,22 +19,22 @@ export function fixture(shared = {}, options = {}) {
     playCurrentMedia: () => { actions.push('play'); return options.play ? options.play() : Promise.resolve(true); },
     watchPlayback: options.watchPlayback, visibility: options.visibility };
   const c = createController({ adapter, storage, locks, notify: options.notify, now: () => new Date(time), owner: options.owner || Math.random().toString(), setInterval: () => 1, clearInterval: () => {} });
-  return { c, shared, actions, adapter, page: value => { if (value) page = { ...page, ...value }; return page; }, advance: ms => { time += ms; }, config: () => c.setWindow({ start: '09:00', end: '24:00' }) };
+  return { c, shared, actions, adapter, page: value => { if (value) page = { ...page, ...value }; return page; }, advance: ms => { time += ms; } };
 }
 
-export async function ready(f) { await f.config(); await f.c.collectDraft(); for (const course of f.c.getState().draft?.courses || []) f.c.draftSetSelection(course.id, true); await f.c.addDraft(); f.actions.length = 0; return f; }
+export async function ready(f) { await f.c.collectDraft(); for (const course of f.c.getState().draft?.courses || []) f.c.draftSetSelection(course.id, true); await f.c.addDraft(); f.actions.length = 0; return f; }
 export function course(sections, extra = {}) { return { kind: 'course', subjectId: 's', courseId: 'c', route: '#/study/course/detail/subject-course/c/6/s', sections, activeSectionId: sections.find(x => x.active)?.id || null, media: null, issues: [], ...extra }; }
 export function section(id = 'v', type = 5, status = 'learning', active = true) { return { id, courseId: 'c', type, status, active, required: true }; }
 export async function elapse(f, duration) { for (let remaining = duration; remaining > 0; remaining -= 1000) { f.advance(Math.min(remaining, 1000)); await f.c.tick(); } }
 
 async function cleanupFixture() {
   const base=await ready(fixture());const stored=structuredClone(base.shared['wangda-assistant.task']);base.c.destroy();const original=stored.tasks[0];
-  stored.tasks=['done','pending','skip','defer','recheck','empty','card-only'].map(id=>({...structuredClone(original),id,subject:{id,title:id,route:`#/study/subject/detail/${id}`},courses:[{...original.courses[0],route:`#/study/course/detail/subject-course/c/6/${id}`,status:id==='card-only'?'completed':'learning',selected:id!=='empty'}],done:['done','recheck'].includes(id)?['c']:[],skipped:id==='skip'?['c']:[],deferred:id==='defer'?[{courseId:'c',reason:'人工处理'}]:[],recheck:id==='recheck'?['c']:[],current:id==='done'?'c':null}));
+  stored.tasks=['done','pending','skip','recheck','empty','card-only'].map(id=>({...structuredClone(original),id,subject:{id,title:id,route:`#/study/subject/detail/${id}`},courses:[{...original.courses[0],route:`#/study/course/detail/subject-course/c/6/${id}`,status:id==='card-only'?'completed':'learning',selected:id!=='empty'}],done:['done','recheck'].includes(id)?['c']:[],skipped:id==='skip'?['c']:[],recheck:id==='recheck'?['c']:[],current:id==='done'?'c':null}));
   stored.activeTaskId='done';return fixture({'wangda-assistant.task':stored});
 }
 
 test('一键清理仅删除已确认全部完成任务，保留未完成及异常，并保存恢复', async () => {
-  const f=await cleanupFixture();assert.equal(typeof f.c.clearCompletedTasks,'function');assert.equal(await f.c.clearCompletedTasks(),true);const state=f.c.getState();assert.deepEqual(state.tasks.map(t=>t.id),['pending','skip','defer','recheck','empty','card-only']);assert.equal(state.activeTaskId,'pending');assert.equal(state.currentCourseId,null);assert.deepEqual(f.actions,[]);
+  const f=await cleanupFixture();assert.equal(typeof f.c.clearCompletedTasks,'function');assert.equal(await f.c.clearCompletedTasks(),true);const state=f.c.getState();assert.deepEqual(state.tasks.map(t=>t.id),['pending','skip','recheck','empty','card-only']);assert.equal(state.activeTaskId,'pending');assert.equal(state.currentCourseId,null);assert.deepEqual(f.actions,[]);
   const g=fixture(f.shared);assert.deepEqual(g.c.getState().tasks,state.tasks);g.c.destroy();const revision=f.shared['wangda-assistant.task'].revision;assert.equal(await f.c.clearCompletedTasks(),false);assert.equal(f.shared['wangda-assistant.task'].revision,revision);f.c.destroy();
 });
 
@@ -43,34 +43,29 @@ test('运行中清理完成任务不中断当前课，当前完成切换宽限�
   f.page(course([section('v',5,'completed')],{subjectId:'pending',route:'#/study/course/detail/subject-course/c/6/pending',media:{paused:true,ended:true}}));await f.c.tick();assert.equal(f.c.getState().status,'running');assert.equal(await f.c.clearCompletedTasks(),false);assert.ok(f.c.getState().tasks.some(t=>t.id==='pending'));f.c.destroy();
 });
 
-test('清理全部完成任务保留全局设置，过期revision和其他标签执行不得清理', async () => {
-  const f=await cleanupFixture();const stored=f.shared['wangda-assistant.task'];stored.tasks=stored.tasks.filter(t=>t.id==='done');stored.automation={enabled:true,resumeOnReload:false,mute:false};const g=fixture(f.shared);assert.equal(await g.c.clearCompletedTasks(),true);assert.deepEqual(g.c.getState().tasks,[]);assert.equal(g.c.getState().activeTaskId,null);assert.deepEqual(g.c.getState().automation,stored.automation);g.c.destroy();f.c.destroy();
-  const h=await cleanupFixture();const stale=fixture(h.shared);await h.c.setWindow({start:'10:00',end:'23:00'});const before=structuredClone(h.shared['wangda-assistant.task']);assert.equal(await stale.c.clearCompletedTasks(),false);assert.deepEqual(h.shared['wangda-assistant.task'],before);stale.c.destroy();
+test('清理全部完成任务清空任务队列，过期revision和其他标签执行不得清理', async () => {
+  const f=await cleanupFixture();const stored=f.shared['wangda-assistant.task'];stored.tasks=stored.tasks.filter(t=>t.id==='done');const g=fixture(f.shared);assert.equal(await g.c.clearCompletedTasks(),true);assert.deepEqual(g.c.getState().tasks,[]);assert.equal(g.c.getState().activeTaskId,null);g.c.destroy();f.c.destroy();
+  const h=await cleanupFixture();const stale=fixture(h.shared);await h.c.setSelection('pending','c',false);const before=structuredClone(h.shared['wangda-assistant.task']);assert.equal(await stale.c.clearCompletedTasks(),false);assert.deepEqual(h.shared['wangda-assistant.task'],before);stale.c.destroy();
   await h.c.start({taskId:'pending',courseId:'c'});const foreign=fixture(h.shared);const running=structuredClone(h.shared['wangda-assistant.task']);assert.equal(await foreign.c.clearCompletedTasks(),false);assert.deepEqual(h.shared['wangda-assistant.task'],running);foreign.c.destroy();h.c.destroy();
 });
 
-test('媒体事件静音受执行权和时段控制，暂停后解绑，关闭静音不监听', async () => {
-  for(const reason of ['pause','window','lease','off']){const f=await ready(fixture());let callback=null,cleaned=0,muted=0;f.adapter.watchCurrentMedia=fn=>{callback=fn;return()=>{cleaned++;};};f.adapter.muteCurrentMedia=()=>{muted++;};if(reason==='off')await f.c.setAutomation({enabled:false,resumeOnReload:false,mute:false});f.page(course([section()],{media:{paused:false,ended:false}}));await f.c.start();
-    if(reason==='off'){assert.equal(callback,null);assert.equal(muted,0);f.c.destroy();continue;}assert.equal(typeof callback,'function');callback();assert.ok(muted>=2);const before=muted;
-    if(reason==='pause')await f.c.pause();if(reason==='window')f.advance(14*3600000);if(reason==='lease')f.shared['wangda-assistant.lease'].owner='other';callback();assert.equal(muted,before);assert.equal(f.c.getState().status,'paused');assert.equal(cleaned,1);f.c.destroy();
-  }
-});
-
-test('自动等待时段解除静音监听，进入下次时段后重新安装', async () => {
-  const f=await ready(fixture());await f.c.setAutomation({enabled:true,resumeOnReload:false,mute:true});await f.c.setWindow({start:'09:00',end:'10:01'});let callback,watched=0,cleaned=0;f.adapter.watchCurrentMedia=fn=>{callback=fn;watched++;return()=>{cleaned++;};};f.page(course([section()],{media:{paused:false,ended:false}}));await f.c.start();assert.equal(watched,1);f.advance(60000);callback();assert.equal(f.c.getState().status,'waiting');assert.equal(cleaned,1);f.advance(23*3600000);await f.c.tick();assert.equal(f.c.getState().status,'running');assert.equal(watched,2);f.c.destroy();assert.equal(cleaned,2);
-});
-
-test('静音偏好独立保存，关闭时开始与播放不静音，切换自动重试设置不重置偏好', async () => {
-  const f=await ready(fixture());const muted=[],plays=[];f.adapter.muteCurrentMedia=(...args)=>muted.push(args);f.adapter.playCurrentMedia=async mute=>{plays.push(mute);return true;};
-  await f.c.setAutomation({enabled:false,resumeOnReload:false,mute:false});assert.equal(f.c.getState().automation.mute,false);f.page(course([section()],{media:{paused:true,ended:false}}));await f.c.start();await f.c.tick();assert.equal(muted.length,0);assert.deepEqual(plays,[false]);await f.c.pause();
-  const restored=fixture(f.shared);assert.equal(restored.c.getState().automation.mute,false);restored.c.destroy();await f.c.setAutomation({enabled:true,resumeOnReload:false});assert.equal(f.c.getState().automation.mute,false);
-  await f.c.setAutomation({enabled:false,resumeOnReload:false,mute:true});await f.c.start();assert.equal(muted.length,1);f.c.destroy();
-});
-
-test('开始立即尝试目标静音，运行轮询继续应用，暂停和离开后不操作', async () => {
-  const f=await ready(fixture());const muted=[];f.adapter.muteCurrentMedia=(target,run)=>{muted.push([target.id,target.route,run]);return true;};f.page(course([section()],{media:{paused:false,ended:false}}));
-  await f.c.start();assert.equal(muted.length,1);assert.equal(muted[0][0],'c');assert.ok(muted[0][2]);await f.c.tick();assert.equal(muted.length,2);assert.equal(muted[1][2],muted[0][2]);
-  await f.c.pause();await f.c.tick();assert.equal(muted.length,2);await f.c.start();assert.notEqual(muted.at(-1)[2],muted[0][2]);const count=muted.length;f.page({route:'#/home',kind:'home'});await f.c.tick();assert.equal(muted.length,count);f.c.destroy();
+test('移除挂课功能后不暴露时段与自动设置，不自动静音且后台隐藏标签不自动恢复播放', async () => {
+  let visibility='hidden';
+  let muted=0;
+  const f=await ready(fixture({}, { visibility: () => visibility }));
+  assert.equal('setWindow' in f.c, false);
+  assert.equal('setAutomation' in f.c, false);
+  f.adapter.muteCurrentMedia=()=>{muted++;};
+  f.page(course([section()],{media:{paused:true,ended:false,currentTime:10}}));
+  await f.c.start();
+  await elapse(f, 5000);
+  assert.equal(muted, 0);
+  assert.equal(f.actions.includes('play'), false);
+  visibility='visible';
+  await f.c.tick();
+  assert.equal(f.actions.includes('play'), true);
+  assert.equal(muted, 0);
+  f.c.destroy();
 });
 
 test('播放时间仅从已核对课程课节展示，不持久化且切节图文暂停时清除', async () => {
@@ -117,11 +112,11 @@ test('复查保留done，恢复后重新读取课节，有新增课节则等待�
   f.page(course([section('new-doc',1,'completed')])); await f.c.tick(); assert.equal(f.c.getState().status,'complete'); assert.deepEqual(f.c.getState().tasks[0].done,['c']); assert.deepEqual(f.c.getState().tasks[0].recheck,[]); f.c.destroy();
 });
 
-test('复查遇人工环节可暂存，完成历史保留但仍属于待处理，运行期间不能修改范围', async () => {
+test('复查遇人工环节暂停提醒且保留完成历史，运行期间不能修改范围', async () => {
   const f=await ready(fixture()); await f.c.start(); await f.c.tick(); f.page(course([section('doc',1,'completed')])); await f.c.tick(); await f.c.tick(); const id=f.c.getState().tasks[0].id;
-  assert.equal(typeof f.c.recheckCompleted,'function'); await f.c.recheckCompleted(id); await f.c.setAutomation({enabled:true,resumeOnReload:false}); await f.c.start();
+  assert.equal(typeof f.c.recheckCompleted,'function'); await f.c.recheckCompleted(id); await f.c.start();
   assert.equal(await f.c.setTaskMode(id,'specific'),false); assert.equal(await f.c.recheckCompleted(id),false);
-  f.page(course([section('exam',9,'learning')])); await f.c.tick(); assert.equal(f.c.getState().unavailable,false); assert.deepEqual(f.c.getState().tasks[0].done,['c']); assert.equal(f.c.getState().tasks[0].deferred[0].courseId,'c'); assert.match(f.c.getState().message,/待处理/u); f.c.destroy();
+  f.page(course([section('exam',9,'learning')])); await f.c.tick(); assert.equal(f.c.getState().unavailable,false); assert.equal(f.c.getState().status,'paused'); assert.deepEqual(f.c.getState().tasks[0].done,['c']); assert.deepEqual(f.c.getState().tasks[0].recheck,['c']); assert.equal(f.c.getState().problem?.courseId,'c'); f.c.destroy();
 });
 
 test('复查遇人工环节手动跳过及重试均保留原完成历史', async () => {
@@ -131,19 +126,19 @@ test('复查遇人工环节手动跳过及重试均保留原完成历史', async
   await f.c.retry(id,'c');assert.deepEqual(f.c.getState().tasks[0].done,['c']);assert.deepEqual(f.c.getState().tasks[0].recheck,['c']);f.c.destroy();
 });
 
-test('运行中遇目标课程重学页面或确认框暂停并取消自动恢复', async () => {
+test('运行中遇目标课程重学页面或确认框暂停提醒', async () => {
   for(const kind of ['course','course-relearn']){
-    const f=await ready(fixture());await f.c.setAutomation({enabled:true,resumeOnReload:true});await f.c.start();await f.c.tick();
-    f.page({kind,courseId:'c',subjectId:kind==='course'?'s':null,route:kind==='course'?'#/study/course/detail/subject-course/c/6/s':'#/study/course-middle/c/2',relearn:{kind:'course',manualRequired:true,reason:'请在平台处理归档恢复。'}});await f.c.tick();assert.equal(f.c.getState().status,'paused');assert.match(f.c.getState().message,/重新学习/u);assert.equal(f.shared['wangda-assistant.task'].runRequested,false);f.c.destroy();
+    const f=await ready(fixture());await f.c.start();await f.c.tick();
+    f.page({kind,courseId:'c',subjectId:kind==='course'?'s':null,route:kind==='course'?'#/study/course/detail/subject-course/c/6/s':'#/study/course-middle/c/2',relearn:{kind:'course',manualRequired:true,reason:'请在平台处理归档恢复。'}});await f.c.tick();assert.equal(f.c.getState().status,'paused');assert.match(f.c.getState().message,/重新学习/u);f.c.destroy();
   }
 });
 
-test('播放异步失败晚到时优先处理重学提示，不重试离页并清自动恢复意图', async () => {
+test('播放异步失败晚到时优先处理重学提示，不离页', async () => {
   for(const reject of [false,true]){
     let settle;const play=new Promise((resolve,fail)=>{settle=()=>reject?fail(Error('blocked')):resolve(false);});const f=await ready(fixture({}, {play:()=>play}));
-    await f.c.setAutomation({enabled:true,resumeOnReload:true});await f.c.start();f.page(course([section()],{media:{paused:true,ended:false}}));await f.c.tick();
+    await f.c.start();f.page(course([section()],{media:{paused:true,ended:false}}));await f.c.tick();
     f.page({relearn:{kind:'course',manualRequired:true,reason:'请人工处理归档恢复。'}});f.actions.length=0;settle();for(let i=0;i<40;i++)await Promise.resolve();
-    assert.equal(f.c.getState().status,'paused');assert.match(f.c.getState().message,/重新学习/u);assert.equal(f.shared['wangda-assistant.task'].runRequested,false);assert.equal(f.actions.includes('leave'),false);f.c.destroy();
+    assert.equal(f.c.getState().status,'paused');assert.match(f.c.getState().message,/重新学习/u);assert.equal(f.actions.includes('leave'),false);f.c.destroy();
   }
 });
 
@@ -234,29 +229,23 @@ test('视频ended不能代替平台completed；考试暂停保留页面', async 
   const f = await ready(fixture()); f.page(course([section()], { media: { ended: true, paused: true } })); await f.c.start(); await f.c.tick(); await elapse(f, 40000); assert.equal(f.c.getState().status, 'running');
   f.page(course([section('exam', 3)])); await f.c.tick(); assert.equal(f.c.getState().status, 'paused'); assert.ok(!f.actions.includes('leave'));
 });
-test('pending播放遇窗口终点立即停止，回调不恢复执行', async () => {
-  let finish; const f = await ready(fixture({}, { play: () => new Promise(resolve => { finish = resolve; }) }));
-  f.page(course([section()], { media: { ended: false, paused: true } })); await f.c.start(); await f.c.tick(); assert.equal(typeof finish, 'function');
-  f.advance(14 * 3600000); await f.c.tick(); assert.equal(f.c.getState().status, 'paused'); assert.ok(f.actions.includes('leave')); finish(true); await Promise.resolve(); await f.c.tick(); assert.equal(f.actions.filter(x => x === 'play').length, 1);
-});
 test('同源双标签只有一个runner，foreign不能修改配置或清单', async () => {
-  const f = await ready(fixture()); const g = fixture(f.shared); await f.c.start(); const before = structuredClone(f.shared['wangda-assistant.task']);
-  assert.equal(await g.c.start(), false); assert.equal(await g.c.setWindow({ start: '10:00', end: '23:00' }), false); assert.equal(await g.c.collectDraft(), false); assert.deepEqual(f.shared['wangda-assistant.task'], before); await f.c.pause();
+  const f = await ready(fixture()); const taskId = f.c.getState().tasks[0].id; const g = fixture(f.shared); await f.c.start(); const before = structuredClone(f.shared['wangda-assistant.task']);
+  assert.equal(await g.c.start(), false); assert.equal(await g.c.setSelection(taskId, 'c', false), false); assert.equal(await g.c.collectDraft(), false); assert.deepEqual(f.shared['wangda-assistant.task'], before); await f.c.pause();
 });
 test('过时tab与owner丢失不能覆写新任务', async () => {
-  const f = await ready(fixture()); const g = fixture(f.shared); await f.c.setWindow({ start: '10:00', end: '23:00' });
-  const before = structuredClone(f.shared['wangda-assistant.task']); assert.equal(await g.config(), false); assert.deepEqual(f.shared['wangda-assistant.task'], before);
+  const f = await ready(fixture()); const taskId = f.c.getState().tasks[0].id; const g = fixture(f.shared); await f.c.setSelection(taskId, 'c', false);
+  const before = structuredClone(f.shared['wangda-assistant.task']); assert.equal(await g.c.setSelection(taskId, 'c', true), false); assert.deepEqual(f.shared['wangda-assistant.task'], before);
   const h = await ready(fixture()); h.page(course([section('doc', 1)])); await h.c.start(); await h.c.tick();
   h.shared['wangda-assistant.task'] = { ...h.shared['wangda-assistant.task'], taskId: 'new-task', revision: 50 };
   h.shared['wangda-assistant.lease'] = { owner: 'other', taskId: 'new-task', runId: 'other-run', expiresAt: Date.parse('2026-10-10T02:00:10Z') };
   const newTask = structuredClone(h.shared['wangda-assistant.task']); const newLease = structuredClone(h.shared['wangda-assistant.lease']); await h.c.tick();
   assert.equal(h.c.getState().status, 'paused'); assert.deepEqual(h.shared['wangda-assistant.task'], newTask); assert.deepEqual(h.shared['wangda-assistant.lease'], newLease); assert.ok(h.actions.includes('leave'));
 });
-test('普通播放中断先等待再原地恢复，不通知、不离页且保留关闭静音后的声音状态', async () => {
-  const notices=[],plays=[];const f=await ready(fixture({}, {notify:text=>notices.push(text)}));f.adapter.playCurrentMedia=async mute=>{plays.push(mute);f.page({media:{ended:false,paused:false}});return true;};
-  await f.c.setAutomation({enabled:false,resumeOnReload:false,mute:false});
+test('普通播放中断先等待再原地恢复，不通知、不离页', async () => {
+  const notices=[],plays=[];const f=await ready(fixture({}, {notify:text=>notices.push(text)}));f.adapter.playCurrentMedia=async options=>{plays.push(options);f.page({media:{ended:false,paused:false}});return true;};
   f.page(course([section()],{media:{ended:false,paused:false}}));await f.c.start();await f.c.tick();f.page({media:{ended:false,paused:true}});await f.c.tick();assert.equal(f.c.getState().status,'running');assert.equal(plays.length,0);await elapse(f,2000);
-  assert.deepEqual(plays,[false]);assert.equal(f.c.getState().status,'running');assert.equal(f.actions.includes('leave'),false);assert.equal(notices.length,0);assert.deepEqual(f.c.getState().tasks[0].done,[]);f.c.destroy();
+  assert.equal(plays.length,1);assert.equal(f.c.getState().status,'running');assert.equal(f.actions.includes('leave'),false);assert.equal(notices.length,0);assert.deepEqual(f.c.getState().tasks[0].done,[]);f.c.destroy();
 });
 
 test('普通暂停仅在前台确认无推进才计失败，退避且三次后原地提醒', async () => {
@@ -282,7 +271,7 @@ test('普通暂停仅在前台确认无推进才计失败，退避且三次后�
       if (delay) await elapse(f, delay);
     }
     assert.equal(f.c.getState().status, 'paused');
-    assert.match(f.c.getState().message, /自动恢复.*3/u);
+    assert.match(f.c.getState().message, /恢复播放.*3/u);
     assert.equal(notices.length, 0);
     assert.equal(f.actions.includes('leave'), false);
     assert.match(f.c.getPlaybackLogText(), /"event":"manual-intervention"/u);
@@ -293,9 +282,9 @@ test('普通暂停仅在前台确认无推进才计失败，退避且三次后�
   }
 });
 
-test('恢复等待期间助手暂停、平台错误、离页和时间边界均不再播放', async () => {
-  for(const reason of ['pause','error','navigate','window']){const f=await ready(fixture());if(reason==='window')await f.c.setWindow({start:'09:00',end:'10:01'});
-    f.page(course([section()],{media:{ended:false,paused:false}}));await f.c.start();await f.c.tick();if(reason==='window')f.advance(59000);f.page({media:{ended:false,paused:true}});await f.c.tick();
+test('恢复等待期间助手暂停、平台错误和离页均不再播放', async () => {
+  for(const reason of ['pause','error','navigate']){const f=await ready(fixture());
+    f.page(course([section()],{media:{ended:false,paused:false}}));await f.c.start();await f.c.tick();f.page({media:{ended:false,paused:true}});await f.c.tick();
     if(reason==='pause')await f.c.pause();if(reason==='error')f.page({kind:'study-error',errorCode:'1',route:'#/study/errors/c&1'});if(reason==='navigate')f.page({kind:'home',route:'#/home'});await elapse(f,4000);assert.equal(f.c.getState().status,'paused');assert.equal(f.actions.includes('play'),false);f.c.destroy();
   }
 });
@@ -350,81 +339,12 @@ test('确认时间推进后连续数次普通暂停均可恢复，无需等满�
   f.c.destroy();
 });
 
-test('播放时间推进清空之前的三次课程重试，随后一次有效恢复仍可继续', async () => {
-  let plays = 0;
-  const f = await ready(fixture({}, { play: async () => ++plays >= 4 }));
-  await f.c.setAutomation({ enabled: true, resumeOnReload: false });
-  f.page(course([section()], { media: { ended: false, paused: true, currentTime: 5 } }));
-  f.c.setPlaybackLogging(true);
-  await f.c.start();
-  await f.c.tick();
-  for (const delay of [5000, 10000, 20000]) await elapse(f, 8000 + delay);
-  assert.equal(plays, 4);
-  f.page({ media: { ended: false, paused: false, currentTime: 5 } });
-  await elapse(f, 1000);
-  assert.doesNotMatch(f.c.getPlaybackLogText(), /"outcome":"progress"/u);
-  f.page({ media: { ended: false, paused: false, currentTime: 6 } });
-  await elapse(f, 1000);
-  assert.match(f.c.getPlaybackLogText(), /"courseRetries":0[^\n]*"counter":"course","previous":3,"reason":"current-time-advanced"/u);
-  f.page({ media: { ended: false, paused: true, currentTime: 6 } });
-  await f.c.tick();
-  await elapse(f, 2000);
-  assert.equal(plays, 5);
-  f.page({ media: { ended: false, paused: false, currentTime: 7 } });
-  await elapse(f, 1000);
-  assert.equal(f.c.getState().status, 'running');
-  assert.equal(f.actions.includes('leave'), false);
-  f.c.destroy();
-});
-
-test('后台第三次退避中播放器已经恢复，确认进度便取消退避和计数', async () => {
-  for (const source of ['user', 'platform-or-browser']) {
-    let listen;
-    let visibility = 'visible';
-    const f = await ready(fixture({}, {
-      watchPlayback: listener => { listen = listener; },
-      visibility: () => visibility,
-      play: async () => false,
-    }));
-    await f.c.setAutomation({ enabled: true, resumeOnReload: false });
-    f.page(course([section()], {
-      player: { id: 1, seekRevision: 0, readyState: 4, control: 'play' },
-      media: { ended: false, paused: true, currentTime: 5 },
-    }));
-    f.c.setPlaybackLogging(true);
-    await f.c.start();
-    await f.c.tick();
-    for (const ms of [8000, 5000, 8000, 10000, 8000]) await elapse(f, ms);
-    assert.match(f.c.getState().message, /等待重试 3\/3/u);
-    visibility = 'hidden';
-    listen('visibility');
-    f.advance(60000);
-    const playerId = source === 'user' ? 1 : 2; // The page may remount the same section's player.
-    f.page({ player: { id: playerId, seekRevision: 0, readyState: 4, control: 'pause' } });
-    f.page({ media: { ended: false, paused: false, currentTime: 5 } });
-    listen('play', { id: playerId, source, trusted: true });
-    assert.equal(f.c.getState().phase, 'retrying');
-    f.page({ media: { ended: false, paused: false, currentTime: 5.75 } });
-    listen('timeupdate', { id: playerId });
-    assert.equal(f.c.getState().phase, 'running');
-    assert.doesNotMatch(f.c.getState().message, /重试|人工/u);
-    assert.equal(f.actions.filter(action => action === 'play').length, 3);
-    assert.match(f.c.getPlaybackLogText(), /"previous":3,"reason":"current-time-advanced"/u);
-    assert.match(f.c.getPlaybackLogText(), /"outcome":"playback-confirmed"/u);
-    assert.doesNotMatch(f.c.getPlaybackLogText(), /"event":"manual-intervention"/u);
-    visibility = 'visible';
-    listen('visibility');
-    assert.equal(f.c.getState().problem, null);
-    f.c.destroy();
-  }
-});
-
 test('面板继续等到播放器就绪，真实手势在当前调用中播放并核对旧目标已失效', async () => {
   let activation = false;
   const f = await ready(fixture());
   f.adapter.userActivation = () => activation;
   const commands = [];
-  f.adapter.playCurrentMedia = (mute, options) => { commands.push({ mute, ...options }); return Promise.resolve(true); };
+  f.adapter.playCurrentMedia = options => { commands.push(options); return Promise.resolve(true); };
   f.page(course([section()], {
     player: { id: 1, readyState: 4, seekRevision: 0 },
     media: { paused: true, ended: false, currentTime: 8 },
@@ -456,12 +376,11 @@ test('面板继续等到播放器就绪，真实手势在当前调用中播放�
 test('自动播放遭到手势限制会等待可信点击，期间不重试也不加失败计数', async () => {
   const f = await ready(fixture());
   const attempts = [];
-  f.adapter.playCurrentMedia = (_, options) => {
+  f.adapter.playCurrentMedia = options => {
     attempts.push(options);
     if (!options.gesture) { options.onNativeError('NotAllowedError'); return Promise.resolve(false); }
     return Promise.resolve(true);
   };
-  await f.c.setAutomation({ enabled: true, resumeOnReload: false });
   f.page(course([section()], { media: { paused: true, ended: false, currentTime: 3 } }));
   f.c.setPlaybackLogging(true);
   await f.c.start();
@@ -627,7 +546,7 @@ test('恢复前自然续播或已结束不额外请求播放', async () => {
 });
 
 test('恢复等待期间登录失效、重学提示或执行权丢失均不再play', async () => {
-  for(const reason of ['login','relearn','revision','lease']){const f=await ready(fixture());await f.c.setAutomation({enabled:true,resumeOnReload:true});f.page(course([section()],{media:{paused:false,ended:false}}));await f.c.start();await f.c.tick();f.page({media:{paused:true,ended:false}});await f.c.tick();
+  for(const reason of ['login','relearn','revision','lease']){const f=await ready(fixture());f.page(course([section()],{media:{paused:false,ended:false}}));await f.c.start();await f.c.tick();f.page({media:{paused:true,ended:false}});await f.c.tick();
     if(reason==='login')f.page({kind:'login',route:'#/login'});if(reason==='relearn')f.page({relearn:{kind:'course',manualRequired:true,reason:'请人工处理。'}});if(reason==='revision')f.shared['wangda-assistant.task'].revision++;if(reason==='lease')f.shared['wangda-assistant.lease'].owner='other';
     await elapse(f,4000);assert.equal(f.c.getState().status,'paused');assert.equal(f.actions.includes('play'),false);f.c.destroy();
   }
@@ -661,8 +580,8 @@ test('被播放进度取代的旧回调不读取快照也不干扰新请求', as
 });
 
 test('恢复后平台直接切到图文课节，不残留正在恢复播放提示', async () => {
-  const f=await ready(fixture());f.page(course([section()],{media:{paused:false,ended:false}}));await f.c.start();await f.c.tick();f.page({media:{paused:true,ended:false}});await f.c.tick();await elapse(f,2000);assert.match(f.c.getState().message,/正在自动恢复播放/u);
-  f.page(course([section('doc',1)]));await f.c.tick();assert.equal(f.c.getState().status,'running');assert.doesNotMatch(f.c.getState().message,/正在自动恢复播放/u);f.c.destroy();
+  const f=await ready(fixture());f.page(course([section()],{media:{paused:false,ended:false}}));await f.c.start();await f.c.tick();f.page({media:{paused:true,ended:false}});await f.c.tick();await elapse(f,2000);assert.match(f.c.getState().message,/正在恢复播放/u);
+  f.page(course([section('doc',1)]));await f.c.tick();assert.equal(f.c.getState().status,'running');assert.doesNotMatch(f.c.getState().message,/正在恢复播放/u);f.c.destroy();
 });
 test('播放Promise等待时用户暂停，晚到回调无动作', async () => {
   let finish; const f = await ready(fixture({}, { play: () => new Promise(resolve => { finish = resolve; }) })); f.page(course([section()], { media: { ended: false, paused: true } })); await f.c.start(); await f.c.tick(); await f.c.pause(); const before = [...f.actions]; finish(false); await Promise.resolve(); await f.c.tick(); assert.deepEqual(f.actions, before);
@@ -714,7 +633,7 @@ test('已观察全课节完成后原生跳到已选下一课可以接续', async
 });
 test('锁不可用、schema无效、写失败均停止且无页面动作', async () => {
   for (const f of [fixture({}, { noLocks: true }), fixture({ 'wangda-assistant.task': { version: 99 } }), fixture({}, { failWrite: true })]) {
-    assert.equal(await f.config(), false); assert.equal(await f.c.start(), false); assert.deepEqual(f.actions, []); assert.ok(f.c.getState().message);
+    assert.equal(await f.c.collectDraft(), false); assert.equal(await f.c.start(), false); assert.deepEqual(f.actions, []); assert.ok(f.c.getState().message);
   }
 });
 test('加载和导航有限超时，合法learning不超时', async () => {
@@ -729,7 +648,7 @@ test('混入旧课节或多focus不能宣布完成', async () => {
   const f = await ready(fixture()); f.page(course([section('x', 1, 'completed')], { issues: ['课程页面内容尚未更新：不匹配课节 1 个'] })); await f.c.start(); await f.c.tick(); assert.notEqual(f.c.getState().status, 'complete'); await elapse(f, 31000); assert.equal(f.c.getState().status, 'paused');
 });
 test('精确唯一专题自动进入，等待匹配横幅；模糊结果等点选', async () => {
-  const f = fixture(); await f.config(); await f.c.search('测试专题'); await f.c.tick(); f.page({ kind: 'search', candidates: [{ id: 's', title: '测试专题', route: '#/study/subject/detail/s' }] }); await f.c.tick(); assert.ok(f.actions.some(x => Array.isArray(x) && x[0] === 'subject'));
+  const f = fixture(); await f.c.search('测试专题'); await f.c.tick(); f.page({ kind: 'search', candidates: [{ id: 's', title: '测试专题', route: '#/study/subject/detail/s' }] }); await f.c.tick(); assert.ok(f.actions.some(x => Array.isArray(x) && x[0] === 'subject'));
   f.page({ kind: 'subject', title: '旧专题' }); await f.c.tick(); assert.equal(f.c.getState().tasks.length, 0); await elapse(f, 31000); assert.equal(f.c.getState().status, 'paused');
 });
 
@@ -785,7 +704,7 @@ test('刷新显式导航并等待专题id和横幅一致，保留done/skipped/�
 });
 test('运行中所有管理变更被拒绝且保留全部学习记录', async () => {
   const f=await ready(fixture()); const task=f.c.getState().tasks[0]; await f.c.start(); const before=structuredClone(f.shared['wangda-assistant.task']);
-  for (const result of [await f.c.collectDraft(),await f.c.setSelection(task.id,'c',false),await f.c.removeTask(task.id),await f.c.refreshTask(task.id),await f.c.setWindow({start:'10:00',end:'22:00'}),await f.c.addDraft(),f.c.discardDraft()]) assert.equal(result,false);
+  for (const result of [await f.c.collectDraft(),await f.c.setSelection(task.id,'c',false),await f.c.removeTask(task.id),await f.c.refreshTask(task.id),await f.c.addDraft(),f.c.discardDraft()]) assert.equal(result,false);
   assert.deepEqual(f.shared['wangda-assistant.task'],before); await f.c.pause();
 });
 test('指定跳过课程重试优先进入该课程，保留其他done和skip',async()=>{
@@ -824,8 +743,8 @@ test('只读搜索和草稿不升级v1；过时标签首次升级不得覆盖新
   const old={version:1,taskId:'legacy',revision:2,config:{target:'测试专题',scope:'required',window:{start:'09:00',end:'24:00'}},subject:{id:'s',title:'测试专题',route:'#/study/subject/detail/s'},courses:[{id:'c',title:'课程',route:'#/study/course/detail/subject-course/c/6/s',required:true,selected:true}],done:[],current:null};
   const f=fixture({'wangda-assistant.task':old}); await f.c.collectDraft(); assert.deepEqual(f.shared['wangda-assistant.task'],old); f.c.discardDraft();
   await f.c.search('测试专题'); await f.c.pause(); assert.deepEqual(f.shared['wangda-assistant.task'],old);
-  const g=fixture(f.shared); await f.c.setWindow({start:'10:00',end:'23:00'}); const before=structuredClone(f.shared['wangda-assistant.task']);
-  assert.equal(await g.c.setSelection('legacy','c',false),false); assert.deepEqual(f.shared['wangda-assistant.task'],before);
+  const g=fixture(f.shared); await f.c.setSelection('legacy','c',false); const before=structuredClone(f.shared['wangda-assistant.task']);
+  assert.equal(await g.c.setSelection('legacy','c',true),false); assert.deepEqual(f.shared['wangda-assistant.task'],before);
 });
 test('刷新和改勾选保留跳过记录与其他专区，删除只移除指定任务',async()=>{
   const f=await ready(fixture()); const id=f.c.getState().tasks[0].id; f.page(course([section('exam',3)])); await f.c.start(); await f.c.tick(); await f.c.skipCurrent();
@@ -911,10 +830,6 @@ test('全部完成后刷新发现新增待学课程时保持暂停并提示手�
   f.actions.length = 0; assert.equal(await f.c.refreshTask(id), true); assert.deepEqual(f.actions, [['subject', 's']]); f.actions.length = 0;
   f.page({ kind: 'subject', subjectId: 's', title: '测试专题', route: '#/study/subject/detail/s', courses: [...f.c.getState().tasks[0].courses, { id: 'd', title: '新增课程', required: false, status: 'learning', route: '#/study/course/detail/subject-course/d/6/s' }] }); await f.c.tick();
   assert.equal(f.c.getState().status, 'paused'); assert.match(f.c.getState().message, /待学|待.*课程/u); assert.match(f.c.getState().message, /手动.*开始/u); assert.deepEqual(f.actions, []);
-});
-test('全部完成后仅修改时间窗口且无待学课程，保留完成状态', async () => {
-  const f = await ready(fixture()); f.page(course([section('done', 1, 'completed')])); await f.c.start(); await f.c.tick(); await f.c.tick(); f.actions.length = 0;
-  assert.equal(await f.c.setWindow({ start: '10:00', end: '23:00' }), true); assert.equal(f.c.getState().status, 'complete'); assert.deepEqual(f.actions, []);
 });
 
 test('人工暂停后点击暂停，不操作无关CID、同CID错专区或普通课程路由', async () => {

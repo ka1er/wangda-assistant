@@ -2603,8 +2603,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
           message: '当前不在该课程播放页，可点击前往该课程后再跳播。',
         };
       }
-      const queueRunning = Boolean(state && ['running', 'preparing', 'waiting'].includes(state.status));
-      const autoMuteEnabled = state?.automation?.mute !== false;
+      const queueRunning = Boolean(state && ['running', 'preparing'].includes(state.status));
       return seekCourseTime({
         win,
         pageWin,
@@ -2613,7 +2612,6 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
         seconds,
         queueRunning,
         unmute,
-        autoMuteEnabled,
         expectedCourseId: targetCid,
       });
     },

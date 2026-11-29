@@ -410,7 +410,7 @@ test('AI 总结、问答、出题全链路贯通查表校验：伪造 ID 与原�
 });
 
 // ============================================================================
-// 4. 点引用原地标黄展开 + 分离跳播开声 + 静音挂课保护 + 跨节提示 + 错题深挖独立会话
+// 4. 点引用原地标黄展开 + 分离跳播开声 + 跨节提示 + 错题深挖独立会话
 // ============================================================================
 
 test('点引用先原地标黄展开原文与前后邻段再分离跳播，未核实引用独立样式可展开对照；答错出「深挖这道题」建独立新会话预填', async () => {
@@ -648,7 +648,7 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
   }
 });
 
-test('跳播并开声安全保护：暂停态正常开声、自动静音挂课运行中不破坏静音策略、播放器不在本课节给出明确提示', () => {
+test('跳播并开声安全保护：正常定位开声、运行中跨节不强行切节、播放器不在本课节给出明确提示', () => {
   const dom = new JSDOM('<body><video></video></body>', { url: 'https://wangda.chinamobile.com/#/study/course/detail/c1/6' });
   try {
     const win = dom.window;
@@ -667,7 +667,6 @@ test('跳播并开声安全保护：暂停态正常开声、自动静音挂课�
       seconds: 35,
       queueRunning: false,
       unmute: true,
-      autoMuteEnabled: true,
       expectedCourseId: 'c1',
     });
     assert.equal(rUnmute.ok, true);
@@ -676,9 +675,9 @@ test('跳播并开声安全保护：暂停态正常开声、自动静音挂课�
     assert.equal(video.muted, false);
     assert.ok(video.volume > 0);
 
-    // 2. Running queue + autoMuteEnabled: true -> seeks WITHOUT unmuting (protects silent hang-course state machine!)
+    // 2. Running queue + unmute: true on same section -> seeks & unmutes freely (no auto-mute restriction)
     video.muted = true;
-    const rProtected = seekCourseTime({
+    const rRunningUnmute = seekCourseTime({
       win,
       pageWin: {},
       adapter: { read: () => ({ kind: 'course', courseId: 'c1', activeSectionId: 's1' }) },
@@ -686,14 +685,13 @@ test('跳播并开声安全保护：暂停态正常开声、自动静音挂课�
       seconds: 50,
       queueRunning: true,
       unmute: true,
-      autoMuteEnabled: true,
       expectedCourseId: 'c1',
     });
-    assert.equal(rProtected.ok, true);
+    assert.equal(rRunningUnmute.ok, true);
     assert.equal(video.currentTime, 50);
-    assert.equal(video.muted, true, '自动静音挂课运行中不得强制取消静音破坏挂课逻辑');
-    assert.equal(rProtected.muteProtected, true);
-    assert.match(rProtected.message, /保持静音/u);
+    assert.equal(video.muted, false);
+    assert.equal(rRunningUnmute.unmuted, true);
+    assert.doesNotMatch(rRunningUnmute.message, /挂课/u);
 
     // 3. Player not on current section (and not on course page) -> explicit warning, never silent fail
     const rWrongSec = seekCourseTime({
