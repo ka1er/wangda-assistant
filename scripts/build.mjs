@@ -1,8 +1,7 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 const wdBuildRoot = new URL('../', import.meta.url);
 const wdBuildPackage = JSON.parse(await readFile(new URL('package.json', wdBuildRoot), 'utf8'));
-const wdBuildChannel = process.env.WD_CHANNEL || 'main';
-const wdBuildUpdateUrl = `https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/${wdBuildChannel}/dist/wangda-assistant.user.js`;
+const wdBuildUpdateUrl = 'https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js';
 const wdBuildFiles = ['core', 'adapter', 'queue', 'playback-log', 'controller', 'knowledge-storage', 'knowledge-vtt', 'knowledge-citations', 'knowledge-ai', 'knowledge-tutor', 'knowledge-map', 'panel', 'main'];
 const wdBuildSources = await Promise.all(wdBuildFiles.map(async name => {
   const source = await readFile(new URL(`src/${name}.js`, wdBuildRoot), 'utf8');

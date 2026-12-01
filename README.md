@@ -6,7 +6,7 @@
 
 > 非中移官方工具，与网大平台无关。仅用于个人学习辅助；不提供自动静音、定时挂机、后台续播或绕过考试/测验的能力，不代替人工完成必修课程，不绕过平台规则。请遵守所在单位与平台规定。
 
-当前版本为 **0.2.0-beta.2**，供小范围验证。稳定线 `main` 与测试线 `beta` 目前同版本，实际线上版本以对应地址脚本头部 `@version` 为准。自动化测试使用模拟页面，真实账号的完整体验仍在持续核验。
+当前版本为 **0.2.0-beta.2**，供小范围验证，实际版本以脚本头部 `@version` 为准。自动化测试使用模拟页面，真实账号的完整体验仍在持续核验。
 
 ## 功能
 
@@ -19,12 +19,10 @@
 
 ## 版本与安装
 
-| 通道 | 安装地址 | 当前版本 |
-|---|---|---|
-| 稳定 | [main](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js) | 0.2.0-beta.2 |
-| 测试 | [beta](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/beta/dist/wangda-assistant.user.js) | 0.2.0-beta.2 |
+- **最新脚本（`main`）**：[wangda-assistant.user.js](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js)（当前 `0.2.0-beta.2`）
+- **历史/稳定快照**：见 [GitHub Releases](https://github.com/ka1er/wangda-assistant/releases)
 
-`main` 是稳定线，只进验证过的代码；`beta` 是测试线，放还在验证的版本。两边现在同版本，因为 `0.2.0` 还没完成实测；验证通过后 `main` 升 `0.2.0` 正式版，`beta` 继续跑下一个测试版。装了哪个地址就跟哪个分支更新，已安装版本可在篡改猴脚本列表或助手设置页中查看。
+仓库统一维护单主干 `main`，测试版通过 GitHub `Pre-release` 发布，实测稳定后发布正式版 `Latest`。已安装版本可在篡改猴脚本列表或助手设置页中查看。
 
 首次安装：
 
