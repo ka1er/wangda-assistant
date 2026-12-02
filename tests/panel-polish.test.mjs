@@ -157,7 +157,7 @@ test('课节问答发送立即乐观上屏、显示停止入口，失败后回�
   }
 });
 
-test('自测 0 分显示低分警示态与红色错题反馈，无字幕问答不再双行复读，Esc 分层关闭弹窗', async () => {
+test('自测 0 分显示低分警示态与红色错题反馈，Esc 分层关闭弹窗', async () => {
   const { dom, win, root, panel, openModal } = createModalFixture({ withSubtitles: true });
   try {
     saveSectionQuiz(win, 'c-polish', 'sec-1', {
@@ -220,5 +220,209 @@ test('无字幕态问答线程隐藏以避免两行重复提示', async () => {
   } finally {
     panel.destroy();
     dom.window.close();
+  }
+});
+
+test('悬浮面板阻断点击与指针事件向宿主网大页面冒泡，且讲义标签切换正常', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', {
+    url: 'https://wangda.chinamobile.com/#/study/course/detail/c-bubble/6',
+  });
+  const win = dom.window;
+  let leakedClicks = 0;
+  let leakedMouseDown = 0;
+  win.document.addEventListener('click', () => { leakedClicks += 1; });
+  win.document.addEventListener('mousedown', () => { leakedMouseDown += 1; });
+
+  const state = { status: 'paused', message: '已暂停', unavailable: false, tasks: [], activeTaskId: null, currentCourseId: null, currentSectionTitle: '', candidates: [], draft: null, problem: null };
+  const controller = { getState: () => structuredClone(state), subscribe: () => () => {}, diagnose: () => ({ kind: 'course' }) };
+  const kg = createKnowledgeService({ win, pageWin: win, controller, fetchFn: async () => ({ ok: false, status: 404, text: async () => '' }) });
+  const panel = createPanel(win, controller, '0.2.0-beta.2', kg);
+  try {
+    panel.open();
+    const root = win.document.getElementById('wangda-assistant').shadowRoot;
+    const guidesTab = root.querySelector('[data-action="panel-tab-guides"]');
+    guidesTab.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, composed: true }));
+    guidesTab.click();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    assert.equal(guidesTab.getAttribute('aria-selected'), 'true', '点击讲义标签应正常切换分页');
+    assert.equal(root.querySelector('[data-panel-pane="guides"]').hidden, false);
+    assert.equal(leakedClicks, 0, '面板内部点击不得冒泡到宿主页面 document');
+    assert.equal(leakedMouseDown, 0, '面板内部 mousedown 不得冒泡到宿主页面 document');
+  } finally {
+    panel.destroy();
+    dom.window.close();
+  }
+});
+
+test('弹窗 Toast 位于遮罩之上、关窗清理弹窗 Toast、切服务商不误恢复旧 Key、禁用态样式完整', async () => {
+  const { dom, win, root, panel, openModal } = createModalFixture({
+    withSubtitles: true,
+    fetchFn: async () => ({ ok: false, status: 500, text: async () => '{"error":{"message":"server err"}}' }),
+  });
+  try {
+    // 1. Verify disabled CSS overrides exist for warn-solid / danger-confirm / more-panel / course-batch-row
+    const allCss = [...root.querySelectorAll('style')].map(s => s.textContent).join('\n');
+    assert.match(allCss, /button\.warn-solid:disabled\{[^}]*cursor:not-allowed/u);
+    assert.match(allCss, /button\.danger-confirm:disabled\{[^}]*cursor:not-allowed/u);
+    assert.match(allCss, /\.kg-more-panel button:disabled\{[^}]*cursor:not-allowed/u);
+    assert.match(allCss, /\.course-batch-row \.buttons button:disabled\{[^}]*cursor:not-allowed/u);
+    const backdropZ = Number(/\.kg-backdrop\{[^}]*z-index:(\d+)/u.exec(allCss)?.[1] || 0);
+    const toastZ = Number(/\.wd-toast-stack\{[^}]*z-index:(\d+)/u.exec(allCss)?.[1] || 0);
+    assert.ok(toastZ > backdropZ, 'Toast 层级必须严格高于弹窗遮罩');
+
+    // 2. Modal DOM order: backdrop inserted BEFORE toastStack so toast stays clickable above modal
+    const modal = await openModal();
+    const toastStack = root.querySelector('[data-wd-toast-stack]');
+    const children = [...root.children];
+    assert.ok(children.indexOf(modal) < children.indexOf(toastStack), 'backdrop 必须挂载在 toastStack 之前');
+
+    // 3. Trigger modal error toast, then closing modal must dismiss modal-scoped toast
+    const qaInput = modal.querySelector('[data-kg-qa-input]');
+    qaInput.value = '测试提问';
+    modal.querySelector('[data-action="kg-qa-send"]').click();
+    for (let i = 0; i < 40; i += 1) await Promise.resolve();
+    assert.ok(root.querySelector('[data-action="wd-retry-qa"]'), '问答失败应弹出重试 Toast');
+    modal.querySelector('[data-action="kg-close"]').click();
+    assert.equal(root.querySelector('[data-action="wd-retry-qa"]'), null, '关闭弹窗必须清理弹窗级持久错误 Toast');
+
+    // 4. Switching provider after clearing API key invalidates undo toast and prevents restoring old key
+    root.querySelector('[data-action="panel-tab-ai"]').click();
+    root.querySelector('[data-action="ai-clear-key"]').click();
+    assert.ok(root.querySelector('[data-action="wd-undo-clear-key"]'));
+    const providerSel = root.querySelector('#wd-ai-provider');
+    providerSel.value = 'openai';
+    providerSel.dispatchEvent(new win.Event('change'));
+    assert.equal(root.querySelector('[data-action="wd-undo-clear-key"]'), null, '切换服务商后应自动撤销旧 Key 恢复提示');
+    assert.equal(root.querySelector('[name="ai-api-key"]').value, '');
+  } finally {
+    panel.destroy();
+    dom.window.close();
+  }
+});
+
+test('IME 输入法组合态不误发提问或离焦，关窗重开不串台，主动取消问答不弹红错 Toast，首次报错清理骨架屏', async () => {
+  let rejectLateQa = null;
+  let ignoreAbortOnNextCall = false;
+  let qaCalls = 0;
+  const { dom, win, root, panel, openModal } = createModalFixture({
+    withSubtitles: true,
+    fetchFn: async (_url, { signal }) => {
+      qaCalls += 1;
+      const ignoreAbort = ignoreAbortOnNextCall;
+      ignoreAbortOnNextCall = false;
+      return new Promise((_resolve, reject) => {
+        if (ignoreAbort) {
+          rejectLateQa = reject;
+          return;
+        }
+        signal?.addEventListener?.('abort', () => reject(new Error('Aborted')));
+      });
+    },
+  });
+  try {
+    const modal = await openModal();
+    const qaInput = modal.querySelector('[data-kg-qa-input]');
+    qaInput.value = 'nihao';
+    qaInput.focus();
+
+    // IME Enter must NOT send Q&A
+    qaInput.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    assert.equal(qaCalls, 0, 'IME 组合态按 Enter 不得误发提问');
+
+    // IME Esc must NOT blur focused input, nor close modal when unfocused
+    win.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', isComposing: true }));
+    assert.equal(root.activeElement, qaInput, 'IME 组合态按 Esc 不得强制令输入框失焦');
+    qaInput.blur();
+    win.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', isComposing: true }));
+    assert.ok(root.querySelector('[data-knowledge-modal]'), '失焦态 IME 组合按 Esc 不得关闭弹窗');
+
+    // Start real Q&A then click stop -> aborted: true -> NO persistent error Toast!
+    modal.querySelector('[data-action="kg-qa-send"]').click();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    assert.equal(modal.querySelector('[data-kg-section-picker]').disabled, true, '问答进行中应禁用课节下拉框');
+    assert.equal(modal.querySelector('[data-action="kg-qa-new-session"]').disabled, true, '问答进行中应禁用新建会话');
+    modal.querySelector('[data-action="kg-abort"]').click();
+    for (let i = 0; i < 40; i += 1) await Promise.resolve();
+    assert.equal(root.querySelector('[data-action="wd-retry-qa"]'), null, '主动停止问答后不得弹出永久错误 Toast');
+
+    // Close modal while Q&A Promise settles AFTER modal2 opens -> stale rejection must not overwrite modal2 input or pop error toast
+    ignoreAbortOnNextCall = true;
+    qaInput.value = '旧弹窗问题';
+    modal.querySelector('[data-action="kg-qa-send"]').click();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    modal.querySelector('[data-action="kg-close"]').click();
+    const modal2 = await openModal();
+    const qaInput2 = modal2.querySelector('[data-kg-qa-input]');
+    qaInput2.value = '新弹窗草稿';
+    assert.equal(typeof rejectLateQa, 'function', '旧请求应保持挂起到新弹窗打开后才结算');
+    rejectLateQa(new Error('late network err'));
+    for (let i = 0; i < 30; i += 1) await Promise.resolve();
+    assert.equal(qaInput2.value, '新弹窗草稿', '旧弹窗迟到回调不得覆写新弹窗输入框');
+    assert.equal(root.querySelector('[data-action="wd-retry-qa"]'), null, '旧弹窗迟到报错不得在新弹窗弹出重试 Toast');
+  } finally {
+    panel.destroy();
+    dom.window.close();
+  }
+
+  // Wrong-question deep dive must clear stale QA retry toast so clicking retry cannot cross sessions
+  const { dom: domDd, win: winDd, root: rootDd, panel: panelDd, openModal: openModalDd } = createModalFixture({
+    withSubtitles: true,
+    fetchFn: async () => ({ ok: false, status: 500, text: async () => '{"error":{"message":"qa err"}}' }),
+  });
+  try {
+    saveSectionQuiz(winDd, 'c-polish', 'sec-1', {
+      cachedAt: Date.now(),
+      questions: [{
+        id: 'q-dd',
+        type: 'choice',
+        question: '什么是算网大脑？',
+        options: ['A. 选项一', 'B. 选项二'],
+        correctIndex: 1,
+        answerLetter: 'B',
+        explanation: '见 [S01]。',
+        segId: 'S01',
+        seconds: 10,
+      }],
+      attempt: { answers: { 'q-dd': 0 }, submitted: true, submittedAt: Date.now() },
+    });
+    const modalDd = await openModalDd();
+    modalDd.querySelector('[data-kg-qa-input]').value = '旧会话问题';
+    modalDd.querySelector('[data-action="kg-qa-send"]').click();
+    for (let i = 0; i < 40; i += 1) await Promise.resolve();
+    assert.ok(rootDd.querySelector('[data-action="wd-retry-qa"]'));
+
+    modalDd.querySelector('[data-action="kg-tab-quiz"]').click();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    modalDd.querySelector('[data-action="kg-quiz-deepdive"]').click();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    assert.equal(rootDd.querySelector('[data-action="wd-retry-qa"]'), null, '错题深挖切换会话时必须清理旧会话的问答重试 Toast');
+    assert.match(modalDd.querySelector('[data-kg-qa-input]').value, /什么是算网大脑/u);
+  } finally {
+    panelDd.destroy();
+    domDd.window.close();
+  }
+
+  // Initial analyze error clears skeleton instead of leaving it spinning forever
+  const dom2 = new JSDOM('<!doctype html><body></body>', {
+    url: 'https://wangda.chinamobile.com/#/study/course/detail/c-err/6',
+  });
+  const win2 = dom2.window;
+  const state2 = { status: 'paused', message: '已暂停', unavailable: false, tasks: [], activeTaskId: null, currentCourseId: null, currentSectionTitle: '', candidates: [], draft: null, problem: null };
+  const controller2 = { getState: () => structuredClone(state2), subscribe: () => () => {}, diagnose: () => ({ kind: 'course' }) };
+  const kg2 = createKnowledgeService({ win: win2, pageWin: win2, controller: controller2 });
+  kg2.analyze = async () => { throw new Error('模拟加载异常'); };
+  const panel2 = createPanel(win2, controller2, '0.2.0-beta.2', kg2);
+  try {
+    panel2.open();
+    const root2 = win2.document.getElementById('wangda-assistant').shadowRoot;
+    root2.querySelector('[data-action="knowledge-open"]').click();
+    for (let i = 0; i < 30; i += 1) await Promise.resolve();
+    const modalErr = root2.querySelector('[data-knowledge-modal]');
+    assert.equal(modalErr.querySelector('[data-kg-skeleton]'), null, '首次加载异常时必须移除骨架屏');
+    assert.match(modalErr.querySelector('[data-kg-banner]').textContent, /模拟加载异常/u);
+  } finally {
+    panel2.destroy();
+    dom2.window.close();
   }
 });

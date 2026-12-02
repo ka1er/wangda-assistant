@@ -14,14 +14,14 @@ export function createPlaybackLog(now) {
   let total = 0;
   const entries = new Array(wdPlaybackLogLimit);
 
-  const record = (event, { visibility, runnerStatus, courseRetries, resumeFailures }, details = {}) => {
+  const record = (event, { visibility, runnerStatus, resumeFailures }, details = {}) => {
     if (!enabled) return;
     entries[next] = {
       at: now().toISOString(), event, visibility, runnerStatus, page: pageKind, route: routeNumber || null,
       player: media?.id ?? null, paused: media?.paused ?? null, ended: media?.ended ?? null,
       currentTime: wdPlaybackNumber(media?.currentTime), readyState: media?.readyState ?? null,
       control: media?.control ?? null, muted: media?.muted ?? null, mediaTag: media?.tag ?? null,
-      mediaTarget: media?.target ?? null, visiblePlayers: media?.count ?? null, courseRetries, resumeFailures, ...details,
+      mediaTarget: media?.target ?? null, visiblePlayers: media?.count ?? null, resumeFailures, ...details,
     };
     next = (next + 1) % wdPlaybackLogLimit;
     total += 1;

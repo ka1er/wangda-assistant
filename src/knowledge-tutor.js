@@ -1,7 +1,7 @@
 import { WD_LEGACY_STORAGE_KEYS, ensureStorageMigrated, readCourseAssetShard, writeCourseAssetShard, recordWrongQuestionAsset, updateSectionMasteryAsset } from './knowledge-storage.js';
 import { cleanAndSegmentCues, formatTimestamp, parseTimestampToSeconds, buildSeekHref, createSubtitleAvailabilityProber, sanitizeCompleteText } from './knowledge-vtt.js';
 import { buildSegmentIndex, verifyCitation, extractSegmentIdsFromText, normalizeSegmentId } from './knowledge-citations.js';
-import { WD_AI_STORAGE_KEYS, loadAiSettings, validateAiEndpoint, invokeAiChat, parseStrictJsonContent } from './knowledge-ai.js';
+import { WD_AI_STORAGE_KEYS, WD_AI_CHAT_TIMEOUT_MS, loadAiSettings, validateAiEndpoint, invokeAiChat, parseStrictJsonContent } from './knowledge-ai.js';
 
 export function sectionHasSubtitle(section) {
   if (!section) return false;
@@ -519,7 +519,7 @@ export function buildSectionQaMessages({ courseTitle, section, contextText, hist
   ];
 }
 
-async function wdKtutInvokeLlm({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = 45000 }) {
+async function wdKtutInvokeLlm({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = WD_AI_CHAT_TIMEOUT_MS }) {
   const { content, channel } = await invokeAiChat({
     settings,
     messages,
@@ -532,7 +532,7 @@ async function wdKtutInvokeLlm({ settings, messages, gmRequest, fetchFn, signal,
   return { content: content.trim(), channel };
 }
 
-export async function askSectionQuestion({ win, courseTitle, courseId, section, question, sessionId = null, settings, gmRequest, fetchFn, signal, maxContextChars = 7500, timeoutMs = 45000, similarityThreshold } = {}) {
+export async function askSectionQuestion({ win, courseTitle, courseId, section, question, sessionId = null, settings, gmRequest, fetchFn, signal, maxContextChars = 7500, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, similarityThreshold } = {}) {
   const qText = String(question ?? '').trim();
   if (!qText) return { ok: false, error: '请输入你想提问的内容。' };
   if (!sectionHasSubtitle(section)) {
@@ -597,7 +597,8 @@ export async function askSectionQuestion({ win, courseTitle, courseId, section, 
     saveSectionChat(win, courseId, sectionId, nextMessages, targetSessionId);
     return { ok: true, sessionId: targetSessionId, message: assistantMsg, messages: nextMessages, contextMeta: assistantMsg.contextMeta, channel };
   } catch (err) {
-    return { ok: false, error: `AI 提问失败：${err?.message || err}` };
+    const aborted = Boolean(err?.wdAborted || signal?.aborted);
+    return { ok: false, aborted, error: aborted ? '已取消本次 AI 提问。' : `AI 提问失败：${err?.message || err}` };
   }
 }
 
@@ -762,7 +763,7 @@ export function gradeSectionQuiz(questions, answers = {}) {
   return { choiceTotal, choiceCorrect, shortTotal, percent, details };
 }
 
-export async function generateSectionQuiz({ win, courseTitle, courseId, section, settings, forceRefresh = false, gmRequest, fetchFn, signal, maxContextChars = 7500, timeoutMs = 45000 }) {
+export async function generateSectionQuiz({ win, courseTitle, courseId, section, settings, forceRefresh = false, gmRequest, fetchFn, signal, maxContextChars = 7500, timeoutMs = WD_AI_CHAT_TIMEOUT_MS }) {
   const sectionId = section?.sectionId || 'current';
   if (!sectionHasSubtitle(section)) {
     return {
@@ -814,7 +815,8 @@ export async function generateSectionQuiz({ win, courseTitle, courseId, section,
     saveSectionQuiz(win, courseId, sectionId, quizRecord);
     return { ok: true, quiz: quizRecord, fromCache: false, channel };
   } catch (err) {
-    return { ok: false, error: `AI 出题失败：${err?.message || err}` };
+    const aborted = Boolean(err?.wdAborted || signal?.aborted);
+    return { ok: false, aborted, error: aborted ? '已取消本次 AI 出题。' : `AI 出题失败：${err?.message || err}` };
   }
 }
 

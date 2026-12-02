@@ -18,7 +18,7 @@
 | 成功 `--success` | `#246340` | `#6BC490` | 核验通过、连接可用、高分判分 |
 | 警示/危险文字 `--warn` / `--danger` | `#A83A27` | `#E28572` | 文本、边框与左侧警示竖线 |
 | 警示/危险实底 `--danger-solid` / `--danger-ink` | `#A83A27` / `#FAF8F4` | `#B23F2B` / `#FAF8F4` | **深色实底按钮专用**，确保对比度 ≥ 5.5:1（禁止浅珊瑚底配白字） |
-| 禁用三通道 `--disabled-bg` / `--disabled-text` / `--disabled-border` | `#F2EFE8` / `#857E73` / `#DDD6CA` | `#1F1D1A` / `#9E968A` / `rgba(236,232,223,.18)` | 禁用态必须同时具备底色、字色、边框与 `cursor: not-allowed` |
+| 禁用三通道 `--disabled-bg` / `--disabled-text` / `--disabled-border` | `#F2EFE8` / `#787268` / `#DDD6CA` | `#1F1D1A` / `#9E968A` / `rgba(236,232,223,.18)` | 禁用态必须同时具备底色、字色、边框与 `cursor: not-allowed` |
 | 遮罩 `--backdrop` | `rgba(16,18,22,.56)` | `rgba(8,9,11,.72)` | 弹窗纯色半透明遮罩，**禁用 `backdrop-filter: blur`** |
 
 ## 2. 字体与排版阶梯

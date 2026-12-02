@@ -1119,14 +1119,14 @@ function createPlaybackLog(now) {
   let total = 0;
   const entries = new Array(wdPlaybackLogLimit);
 
-  const record = (event, { visibility, runnerStatus, courseRetries, resumeFailures }, details = {}) => {
+  const record = (event, { visibility, runnerStatus, resumeFailures }, details = {}) => {
     if (!enabled) return;
     entries[next] = {
       at: now().toISOString(), event, visibility, runnerStatus, page: pageKind, route: routeNumber || null,
       player: media?.id ?? null, paused: media?.paused ?? null, ended: media?.ended ?? null,
       currentTime: wdPlaybackNumber(media?.currentTime), readyState: media?.readyState ?? null,
       control: media?.control ?? null, muted: media?.muted ?? null, mediaTag: media?.tag ?? null,
-      mediaTarget: media?.target ?? null, visiblePlayers: media?.count ?? null, courseRetries, resumeFailures, ...details,
+      mediaTarget: media?.target ?? null, visiblePlayers: media?.count ?? null, resumeFailures, ...details,
     };
     next = (next + 1) % wdPlaybackLogLimit;
     total += 1;
@@ -6712,6 +6712,7 @@ function tokenizeTextWithCitations(text) {
 
 
 const WD_AI_CACHE_SCHEMA_VERSION = WD_CACHE_SCHEMA_VERSION;
+const WD_AI_CHAT_TIMEOUT_MS = 180000;
 
 const WD_AI_STORAGE_KEYS = {
   config: WD_GM_STORAGE_KEYS.config,
@@ -7227,11 +7228,7 @@ function classifyAiNetworkError(err, { transport = 'auto', hadGm = false } = {})
   };
 }
 
-function wdKaiMapHttpError(status, bodyText, extra = {}) {
-  return classifyAiHttpError({ status, bodyText, ...extra }).message;
-}
-
-function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = null, timeoutMs = 45000, signal, anonymous = true }) {
+function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, anonymous = true }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       const e = new Error('用户已取消请求');
@@ -7294,7 +7291,7 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
   });
 }
 
-async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, body = null, timeoutMs = 45000, signal, credentials = 'omit' }) {
+async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, credentials = 'omit' }) {
   if (typeof fetchFn !== 'function') {
     const e = new Error('当前环境不支持页面 fetch');
     e.wdNetwork = true;
@@ -7347,7 +7344,7 @@ async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, b
 }
 
 async function sendAiHttpRequest(options) {
-  const { transport = 'auto', gmRequest, fetchFn, url, method = 'POST', headers = {}, body = null, timeoutMs = 45000, signal } = options;
+  const { transport = 'auto', gmRequest, fetchFn, url, method = 'POST', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal } = options;
   const hasGm = typeof gmRequest === 'function';
   const hasFetch = typeof fetchFn === 'function';
   if (transport === 'gm') {
@@ -7366,10 +7363,11 @@ async function sendAiHttpRequest(options) {
     try {
       return await wdKaiGmRequest(gmRequest, { url, method, headers, body, timeoutMs, signal, anonymous: true });
     } catch (gmErr) {
-      if (signal?.aborted || gmErr?.wdAborted || !hasFetch) throw gmErr;
+      if (signal?.aborted || gmErr?.wdAborted || gmErr?.wdTimeout || !hasFetch) throw gmErr;
       try {
         return await wdKaiFetchRequest(fetchFn, { url, method, headers, body, timeoutMs, signal, credentials: 'omit' });
-      } catch {
+      } catch (fetchErr) {
+        if (signal?.aborted || fetchErr?.wdAborted || fetchErr?.wdTimeout) throw fetchErr;
         throw gmErr;
       }
     }
@@ -7395,7 +7393,7 @@ function buildAiAuthHeaders(settings = {}, protocol = 'openai', { includeContent
   return headers;
 }
 
-function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature = 0.2, maxTokens = null, useMaxCompletionTokens = false }) {
+function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature = 0.2, maxTokens = null, useMaxCompletionTokens = false, stream = false }) {
   const list = Array.isArray(messages) ? messages : [];
   if (protocol === 'anthropic') {
     const systemParts = [];
@@ -7413,6 +7411,7 @@ function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature =
     };
     if (systemParts.length) payload.system = systemParts.join('\n\n');
     if (typeof temperature === 'number' && Number.isFinite(temperature)) payload.temperature = temperature;
+    if (stream) payload.stream = true;
     return payload;
   }
   if (protocol === 'gemini') {
@@ -7443,47 +7442,209 @@ function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature =
     if (useMaxCompletionTokens) payload.max_completion_tokens = maxTokens;
     else payload.max_tokens = maxTokens;
   }
+  if (stream) payload.stream = true;
   return payload;
 }
 
-function wdKaiExtractChatContent(envelope, protocol = 'openai', { allowEmptyText = false } = {}) {
+function wdKaiStripThinkTagsDetailed(text) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return { text: '', sawThink: false };
+  const hasOpen = /<think>/iu.test(raw);
+  const hasClose = /<\/think>/iu.test(raw);
+  if (!hasOpen && !hasClose) return { text: raw, sawThink: false };
+  let cleaned = raw;
+  if (hasOpen && hasClose) {
+    cleaned = cleaned.replace(/<think>[\s\S]*?<\/think>/giu, '');
+  }
+  if (/<\/think>/iu.test(cleaned)) {
+    const closeMatches = [...cleaned.matchAll(/<\/think>/giu)];
+    const last = closeMatches.at(-1);
+    if (last) cleaned = cleaned.slice(last.index + last[0].length);
+  }
+  const openIdx = cleaned.search(/<think>/iu);
+  if (openIdx >= 0) {
+    cleaned = cleaned.slice(0, openIdx);
+  }
+  return { text: cleaned.trim(), sawThink: true };
+}
+
+function wdKaiStripThinkTags(text) {
+  return wdKaiStripThinkTagsDetailed(text).text;
+}
+
+function wdKaiExtractChatContent(envelope, protocol = 'openai', { allowEmptyText = false, apiKey = '' } = {}) {
   if (!envelope || typeof envelope !== 'object') {
     throw new Error('接口响应体不是合法 JSON 对象');
+  }
+  if (envelope.error || envelope.type === 'error') {
+    const rawErr = envelope?.error?.message || (typeof envelope?.error === 'string' ? envelope.error : '') || envelope?.message || '服务端返回错误';
+    throw new Error(`接口返回错误（${redactAiSecret(String(rawErr), apiKey).slice(0, 120)}）`);
   }
   if (protocol === 'anthropic') {
     const blocks = Array.isArray(envelope.content) ? envelope.content : null;
     if (!blocks) throw new Error('接口响应缺少 content 字段（请确认 Base URL 为 Anthropic 兼容端点）');
-    const text = blocks
+    const hasThinking = blocks.some(b => b && b.type === 'thinking');
+    const rawText = blocks
       .filter(b => b && (b.type === 'text' || typeof b.text === 'string'))
       .map(b => String(b.text || ''))
       .join('')
       .trim();
-    if (!text && !allowEmptyText && !blocks.length) throw new Error('模型未返回有效文本内容');
+    const { text, sawThink } = wdKaiStripThinkTagsDetailed(rawText);
+    if (!text && !allowEmptyText) {
+      if (hasThinking || sawThink) {
+        throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
+      }
+      throw new Error('模型未返回有效文本内容');
+    }
     return text;
   }
   if (protocol === 'gemini') {
     const candidates = Array.isArray(envelope.candidates) ? envelope.candidates : null;
     if (!candidates || !candidates.length) throw new Error('接口响应缺少 candidates 字段（请确认 Base URL 为 Gemini 原生端点）');
     const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
-    const text = parts.map(p => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
-    if (!text && !allowEmptyText) throw new Error('模型未返回有效文本内容');
+    const rawText = parts.map(p => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
+    const { text, sawThink } = wdKaiStripThinkTagsDetailed(rawText);
+    if (!text && !allowEmptyText) {
+      if (sawThink) {
+        throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
+      }
+      throw new Error('模型未返回有效文本内容');
+    }
     return text;
   }
-  const msgContent = envelope?.choices?.[0]?.message?.content;
-  let text = '';
+  const msg = envelope?.choices?.[0]?.message;
+  const msgContent = msg?.content;
+  const hasReasoning = Boolean(
+    (typeof msg?.reasoning_content === 'string' && msg.reasoning_content.trim())
+    || (typeof msg?.reasoning === 'string' && msg.reasoning.trim()),
+  );
+  let rawText = '';
   if (typeof msgContent === 'string') {
-    text = msgContent.trim();
+    rawText = msgContent.trim();
   } else if (Array.isArray(msgContent)) {
-    text = msgContent.map(part => (typeof part === 'string' ? part : String(part?.text || ''))).join('').trim();
+    rawText = msgContent.map(part => (typeof part === 'string' ? part : String(part?.text || ''))).join('').trim();
   } else if (allowEmptyText && Array.isArray(envelope?.choices) && envelope.choices.length > 0) {
-    text = '';
+    rawText = '';
+  } else if (hasReasoning) {
+    throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
   } else {
     throw new Error('接口响应缺少 choices[0].message.content');
   }
+  const { text, sawThink } = wdKaiStripThinkTagsDetailed(rawText);
   if (!text && !allowEmptyText) {
+    if (hasReasoning || sawThink) {
+      throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
+    }
     throw new Error('接口响应缺少 choices[0].message.content');
   }
   return text;
+}
+
+function wdKaiExtractSseChatContent(rawText, protocol = 'openai', { allowEmptyText = false, apiKey = '' } = {}) {
+  const lines = String(rawText ?? '').split(/\r?\n/u);
+  const parts = [];
+  let sawData = false;
+  let sawDone = false;
+  let sawMalformedJson = false;
+  let sawReasoning = false;
+  let currentEvent = '';
+  for (const line of lines) {
+    const trimmedLine = line.trim();
+    if (!trimmedLine) {
+      currentEvent = '';
+      continue;
+    }
+    const evMatch = /^event:\s*(.*)$/iu.exec(trimmedLine);
+    if (evMatch) {
+      currentEvent = evMatch[1].trim().toLowerCase();
+      continue;
+    }
+    const m = /^data:\s*(.*)$/iu.exec(trimmedLine);
+    if (!m) continue;
+    sawData = true;
+    const payloadStr = m[1].trim();
+    if (!payloadStr) continue;
+    if (payloadStr === '[DONE]') {
+      sawDone = true;
+      continue;
+    }
+    let chunk;
+    try {
+      chunk = JSON.parse(payloadStr);
+    } catch {
+      if (payloadStr.startsWith('{')) sawMalformedJson = true;
+      continue;
+    }
+    if (!chunk || typeof chunk !== 'object') continue;
+    if (currentEvent === 'error' || chunk.error || chunk.type === 'error') {
+      const rawErr = chunk?.error?.message || (typeof chunk?.error === 'string' ? chunk.error : '') || chunk?.message || '服务端返回流式错误';
+      throw new Error(`流式响应中断（${redactAiSecret(String(rawErr), apiKey).slice(0, 120)}）`);
+    }
+    if (protocol === 'anthropic') {
+      if (chunk.type === 'content_block_delta') {
+        if (chunk.delta?.type === 'text_delta' && typeof chunk.delta?.text === 'string') {
+          parts.push(chunk.delta.text);
+        } else if (chunk.delta?.type === 'thinking_delta') {
+          sawReasoning = true;
+        }
+      } else if (chunk.type === 'content_block_start' && chunk.content_block?.type === 'text' && typeof chunk.content_block?.text === 'string' && chunk.content_block.text) {
+        parts.push(chunk.content_block.text);
+      }
+      continue;
+    }
+    const choice = chunk?.choices?.[0];
+    const delta = choice?.delta;
+    const deltaContent = delta?.content;
+    const piece = typeof deltaContent === 'string'
+      ? deltaContent
+      : Array.isArray(deltaContent)
+        ? deltaContent.map(p => (typeof p === 'string' ? p : String(p?.text || ''))).join('')
+        : '';
+    if (piece) {
+      parts.push(piece);
+    } else if ((typeof delta?.reasoning_content === 'string' && delta.reasoning_content) || (typeof delta?.reasoning === 'string' && delta.reasoning)) {
+      sawReasoning = true;
+    } else if (!parts.length && choice?.message?.content) {
+      const msgContent = choice.message.content;
+      const fallbackPiece = typeof msgContent === 'string'
+        ? msgContent
+        : Array.isArray(msgContent) ? msgContent.map(p => (typeof p === 'string' ? p : String(p?.text || ''))).join('') : '';
+      if (fallbackPiece) parts.push(fallbackPiece);
+    }
+  }
+  if (!sawData) return { matched: false, content: '' };
+  if (sawMalformedJson && !sawDone) {
+    throw new Error('流式响应中途截断，返回内容不完整，请重试');
+  }
+  const { text, sawThink } = wdKaiStripThinkTagsDetailed(parts.join('').trim());
+  if (!text && !allowEmptyText) {
+    if (sawReasoning || sawThink) {
+      throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
+    }
+    throw new Error('流式响应未返回有效文本内容');
+  }
+  return { matched: true, content: text };
+}
+
+function wdKaiParseChatResponseText(rawText, protocol = 'openai', { allowEmptyText = false, channel = null, apiKey = '' } = {}) {
+  const trimmed = String(rawText ?? '').replace(/^\uFEFF/u, '').trim();
+  if (trimmed.startsWith('{')) {
+    let envelope;
+    let parsedOk = false;
+    try {
+      envelope = JSON.parse(trimmed);
+      parsedOk = true;
+    } catch { /* fall through to SSE / invalid response */ }
+    if (parsedOk) return wdKaiExtractChatContent(envelope, protocol, { allowEmptyText, apiKey });
+  }
+  if (/^data:/imu.test(trimmed)) {
+    const sse = wdKaiExtractSseChatContent(trimmed, protocol, { allowEmptyText, apiKey });
+    if (sse.matched) return sse.content;
+  }
+  const err = new Error('接口响应体不是合法 JSON（请检查 Base URL 是否指向兼容对话端点）');
+  err.wdCategory = 'invalid_response';
+  err.wdChannel = channel;
+  throw err;
 }
 
 async function invokeAiChat({
@@ -7494,16 +7655,20 @@ async function invokeAiChat({
   gmRequest,
   fetchFn,
   signal,
-  timeoutMs = 45000,
+  timeoutMs = WD_AI_CHAT_TIMEOUT_MS,
   allowEmptyText = false,
   action = 'chat',
+  stream = undefined,
 } = {}) {
   const protocol = resolveAiProtocol(settings);
   const model = String(settings?.model || '').trim();
   if (!model) throw new Error('未填写模型名');
   const endpoint = buildChatEndpointUrl(settings?.baseUrl, protocol, model);
   const headers = buildAiAuthHeaders(settings, protocol, { includeContentType: true });
-  const payload = JSON.stringify(wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature, maxTokens }));
+  const shouldStream = typeof stream === 'boolean'
+    ? stream
+    : (action === 'chat' && (protocol === 'openai' || protocol === 'anthropic'));
+  const payload = JSON.stringify(wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature, maxTokens, stream: shouldStream }));
   const res = await sendAiHttpRequest({
     transport: settings?.transport || 'auto',
     gmRequest,
@@ -7530,16 +7695,11 @@ async function invokeAiChat({
     err.wdChannel = res.channel;
     throw err;
   }
-  let envelope;
-  try {
-    envelope = JSON.parse(res.text);
-  } catch {
-    const err = new Error('接口响应体不是合法 JSON（请检查 Base URL 是否指向兼容对话端点）');
-    err.wdCategory = 'invalid_response';
-    err.wdChannel = res.channel;
-    throw err;
-  }
-  const content = wdKaiExtractChatContent(envelope, protocol, { allowEmptyText });
+  const content = wdKaiParseChatResponseText(res.text, protocol, {
+    allowEmptyText,
+    channel: res.channel,
+    apiKey: settings?.apiKey || '',
+  });
   return { content, channel: res.channel, protocol, endpoint, status: res.status };
 }
 
@@ -7923,8 +8083,7 @@ async function testAiConnection(settings = {}, options = {}) {
       };
     }
     try {
-      const envelope = JSON.parse(res.text);
-      wdKaiExtractChatContent(envelope, protocol, { allowEmptyText: true });
+      wdKaiParseChatResponseText(res.text, protocol, { allowEmptyText: true, channel: res.channel, apiKey });
     } catch (parseErr) {
       return {
         ok: false,
@@ -8050,7 +8209,7 @@ function buildCourseAggregationPrompt(courseTitle, sectionTrees) {
 }
 
 function parseStrictJsonContent(rawContent) {
-  const text = String(rawContent ?? '').replace(/^\uFEFF/u, '').trim();
+  const text = wdKaiStripThinkTags(String(rawContent ?? '').replace(/^\uFEFF/u, '').trim());
   if (!text) throw new Error('模型返回内容为空');
   const candidates = [];
   const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/iu.exec(text);
@@ -8294,7 +8453,7 @@ function splitSegmentsIntoChunks(segments, maxChars = 12000) {
   return chunks;
 }
 
-async function wdKaiCallChatJson({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = 45000 }) {
+async function wdKaiCallChatJson({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = WD_AI_CHAT_TIMEOUT_MS }) {
   const { content, channel } = await invokeAiChat({
     settings,
     messages,
@@ -8341,7 +8500,7 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const signal = options.signal;
   const maxSectionChars = Number.isFinite(options.maxSectionChars) ? options.maxSectionChars : 12000;
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 45000;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : WD_AI_CHAT_TIMEOUT_MS;
 
   const allSections = Array.isArray(courseData?.sections) ? courseData.sections : [];
   const selected = scope === 'section'
@@ -8421,20 +8580,19 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
   let aiSuccessCount = 0;
   let lastChannel = null;
   let firstError = '';
+  const makeAbortedGuide = () => ({
+    ...buildZeroAiGuide(courseData, { scope, sectionId: targetSectionId, fallbackReason: '已取消 AI 分析，当前展示零 AI 导览。' }),
+    usedAi: false,
+    fallback: true,
+    aborted: true,
+    noSubtitle: false,
+    skippedNoSubtitleSections,
+    failedSections,
+    channel: lastChannel,
+  });
 
   for (let i = 0; i < targetSections.length; i += 1) {
-    if (signal?.aborted) {
-      return {
-        ...buildZeroAiGuide(courseData, { scope, fallbackReason: '已取消 AI 分析，当前展示零 AI 导览。' }),
-        usedAi: false,
-        fallback: true,
-        aborted: true,
-        noSubtitle: false,
-        skippedNoSubtitleSections,
-        failedSections,
-        channel: lastChannel,
-      };
-    }
+    if (signal?.aborted) return makeAbortedGuide();
     const sec = targetSections[i];
     const rawSegments = Array.isArray(sec.segments) && sec.segments.length
       ? sec.segments
@@ -8481,11 +8639,14 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
           similarityThreshold: options.similarityThreshold,
         }));
       } catch (err) {
+        if (err?.wdAborted || signal?.aborted) return makeAbortedGuide();
         sectionError = err?.message || String(err);
         if (!firstError) firstError = sectionError;
         break;
       }
     }
+
+    if (signal?.aborted) return makeAbortedGuide();
 
     if (chunkPayloads.length > 0 && (!sectionError || chunkPayloads.length >= 1)) {
       let finalPayload = chunkPayloads[0];
@@ -8493,7 +8654,8 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
       if (chunks.length > 1) {
         const mergedFallback = wdKaiMergeChunkFallback(chunkPayloads);
         chunkSummaries = mergedFallback.chunkSummaries;
-        if (!sectionError && chunkPayloads.length > 1 && !signal?.aborted) {
+        if (!sectionError && chunkPayloads.length > 1) {
+          if (signal?.aborted) return makeAbortedGuide();
           try {
             onProgress({ done: i, total: targetSections.length, stage: 'section-aggregate', title: `正在收敛课节《${sec.title}》分段要点…` });
             const aggPrompt = buildSectionChunkAggregationPrompt(courseData.title, secWithSegs, chunkPayloads);
@@ -8515,6 +8677,7 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
               similarityThreshold: options.similarityThreshold,
             });
           } catch (aggErr) {
+            if (aggErr?.wdAborted || signal?.aborted) return makeAbortedGuide();
             warnings.push(`长课节「${sec.title}」二次聚合失败（${aggErr?.message || aggErr}），已保留每段一句话摘要与分段要点`);
             finalPayload = mergedFallback;
           }
@@ -8648,9 +8811,11 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
         }
       }
     } catch (err) {
+      if (err?.wdAborted || signal?.aborted) return makeAbortedGuide();
       warnings.push(`整门课聚合总览未完成（${err?.message || err}），已保留各课节一句话摘要与完整要点`);
     }
   }
+  if (signal?.aborted) return makeAbortedGuide();
 
   const tree = {
     mode: failedSections.length ? 'ai-partial' : 'ai',
@@ -9848,7 +10013,7 @@ function buildSectionQaMessages({ courseTitle, section, contextText, history = [
   ];
 }
 
-async function wdKtutInvokeLlm({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = 45000 }) {
+async function wdKtutInvokeLlm({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = WD_AI_CHAT_TIMEOUT_MS }) {
   const { content, channel } = await invokeAiChat({
     settings,
     messages,
@@ -9861,7 +10026,7 @@ async function wdKtutInvokeLlm({ settings, messages, gmRequest, fetchFn, signal,
   return { content: content.trim(), channel };
 }
 
-async function askSectionQuestion({ win, courseTitle, courseId, section, question, sessionId = null, settings, gmRequest, fetchFn, signal, maxContextChars = 7500, timeoutMs = 45000, similarityThreshold } = {}) {
+async function askSectionQuestion({ win, courseTitle, courseId, section, question, sessionId = null, settings, gmRequest, fetchFn, signal, maxContextChars = 7500, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, similarityThreshold } = {}) {
   const qText = String(question ?? '').trim();
   if (!qText) return { ok: false, error: '请输入你想提问的内容。' };
   if (!sectionHasSubtitle(section)) {
@@ -9926,7 +10091,8 @@ async function askSectionQuestion({ win, courseTitle, courseId, section, questio
     saveSectionChat(win, courseId, sectionId, nextMessages, targetSessionId);
     return { ok: true, sessionId: targetSessionId, message: assistantMsg, messages: nextMessages, contextMeta: assistantMsg.contextMeta, channel };
   } catch (err) {
-    return { ok: false, error: `AI 提问失败：${err?.message || err}` };
+    const aborted = Boolean(err?.wdAborted || signal?.aborted);
+    return { ok: false, aborted, error: aborted ? '已取消本次 AI 提问。' : `AI 提问失败：${err?.message || err}` };
   }
 }
 
@@ -10091,7 +10257,7 @@ function gradeSectionQuiz(questions, answers = {}) {
   return { choiceTotal, choiceCorrect, shortTotal, percent, details };
 }
 
-async function generateSectionQuiz({ win, courseTitle, courseId, section, settings, forceRefresh = false, gmRequest, fetchFn, signal, maxContextChars = 7500, timeoutMs = 45000 }) {
+async function generateSectionQuiz({ win, courseTitle, courseId, section, settings, forceRefresh = false, gmRequest, fetchFn, signal, maxContextChars = 7500, timeoutMs = WD_AI_CHAT_TIMEOUT_MS }) {
   const sectionId = section?.sectionId || 'current';
   if (!sectionHasSubtitle(section)) {
     return {
@@ -10143,7 +10309,8 @@ async function generateSectionQuiz({ win, courseTitle, courseId, section, settin
     saveSectionQuiz(win, courseId, sectionId, quizRecord);
     return { ok: true, quiz: quizRecord, fromCache: false, channel };
   } catch (err) {
-    return { ok: false, error: `AI 出题失败：${err?.message || err}` };
+    const aborted = Boolean(err?.wdAborted || signal?.aborted);
+    return { ok: false, aborted, error: aborted ? '已取消本次 AI 出题。' : `AI 出题失败：${err?.message || err}` };
   }
 }
 
@@ -11098,6 +11265,10 @@ function createPanel(win, controller, version, knowledge = null) {
   const host = document.createElement('div');
   host.id = 'wangda-assistant';
   host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483646;';
+  const stopHostBubble = event => { event.stopPropagation(); };
+  for (const type of ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'contextmenu']) {
+    host.addEventListener(type, stopHostBubble);
+  }
   const root = host.attachShadow({ mode: 'open' });
   const wdUiThemeKey = 'wangda-assistant.ui.theme';
   const loadUiTheme = () => {
@@ -11127,14 +11298,14 @@ function createPanel(win, controller, version, knowledge = null) {
     '@keyframes wdToastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}',
     '@keyframes wdSkelShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}',
     '@keyframes wdSkelReveal{from{opacity:0}to{opacity:1}}',
-    '@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-delay:0ms!important;transition-duration:.01ms!important}}',
+    '@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}',
     'button{cursor:pointer;border:1px solid var(--border-strong);background:var(--bg);border-radius:var(--radius-sm);padding:var(--space-2xs) var(--space-xs);min-height:28px;color:var(--text);font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2xs);white-space:nowrap;transition:background var(--dur-micro) var(--ease-out),border-color var(--dur-micro) var(--ease-out),color var(--dur-micro) var(--ease-out),transform var(--dur-micro) var(--ease-out)}',
     'button:hover:not(:disabled){background:var(--surface);border-color:var(--border-strong)}button:active:not(:disabled){transform:translateY(1px)}button:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
     'button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}button.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}button.primary:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
     'button.soft{background:var(--surface);color:var(--accent-text);border-color:var(--border-strong)}button.soft:hover:not(:disabled){background:var(--surface-hover);border-color:var(--accent-border)}button.soft:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
-    'button.warn-solid{background:var(--warn-solid);color:var(--warn-ink);border-color:var(--warn-solid)}button.warn-solid:hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}',
+    'button.warn-solid{background:var(--warn-solid);color:var(--warn-ink);border-color:var(--warn-solid)}button.warn-solid:hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}button.warn-solid:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
     'button.danger{color:var(--danger);border-color:var(--danger-border);background:transparent}button.danger:hover:not(:disabled){background:var(--danger-soft);border-color:var(--danger)}button.danger:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
-    'button.danger-confirm{background:var(--danger-solid);color:var(--danger-ink);border-color:var(--danger-solid)}button.danger-confirm:hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}',
+    'button.danger-confirm{background:var(--danger-solid);color:var(--danger-ink);border-color:var(--danger-solid)}button.danger-confirm:hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}button.danger-confirm:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
     'button.ghost{background:transparent;border-color:transparent;color:var(--text-2)}button.ghost:hover:not(:disabled){background:var(--surface);color:var(--text)}button.ghost:disabled{background:transparent;color:var(--disabled-text);border-color:transparent;cursor:not-allowed}',
     'section{width:360px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;max-height:calc(100dvh - 32px);background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-panel);overflow:hidden}',
     'header{flex-shrink:0;padding:var(--space-sm) var(--space-md) var(--space-xs);background:var(--bg);color:var(--text);border-bottom:1px solid var(--border)}',
@@ -11181,8 +11352,6 @@ function createPanel(win, controller, version, knowledge = null) {
     '.theme-seg button:last-child{border-right:0}',
     '.theme-seg button:hover:not(:disabled){background:var(--surface-hover);color:var(--text)}',
     '.theme-seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);font-weight:600}',
-    '.settings-sub-summary{font-size:11.5px;color:var(--text-3);font-variant-numeric:tabular-nums}',
-    '.settings-head-row{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-xs);margin-bottom:var(--space-xs)}.settings-head-row .settings-title{margin:0}',
     '.diag-fold{margin:var(--space-2xs) 0 0;border:0;border-top:1px solid var(--border);padding:var(--space-xs) 0 0}',
     '.diag-fold>summary{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-3);padding:var(--space-2xs) 0}',
     '.diag-fold>summary:hover{color:var(--text-2)}',
@@ -11191,7 +11360,7 @@ function createPanel(win, controller, version, knowledge = null) {
     '.status,.problem,.ui-error{padding:var(--space-xs) var(--space-sm);background:var(--surface);color:var(--text);white-space:pre-wrap;overflow-wrap:break-word;border-radius:0 var(--radius-sm) var(--radius-sm) 0;margin-bottom:var(--space-xs);font-size:12.5px;border:0;border-left:2px solid var(--accent)}',
     '.problem{background:var(--warn-soft);border-left:2px solid var(--warn);color:var(--warn)}.problem .buttons{margin:var(--space-xs) 0 0}',
     '.ui-error{background:var(--danger-soft);border-left:2px solid var(--danger);color:var(--danger);display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-xs)}.ui-error button{min-width:24px;min-height:24px;padding:0 var(--space-xs);line-height:1;flex-shrink:0}',
-    'h2{font-family:var(--serif);font-size:14px;font-weight:700;margin:var(--space-xs) 0;color:var(--text);letter-spacing:-0.01em;text-wrap:balance;overflow-wrap:break-word;min-width:0}p{margin:var(--space-2xs) 0;overflow-wrap:break-word}label{display:block;margin-bottom:var(--space-xs);font-size:12px;color:var(--text-2)}',
+    'h2{font-family:var(--serif);font-size:14px;font-weight:700;margin:var(--space-xs) 0;color:var(--text);letter-spacing:-0.01em;text-wrap:balance;overflow-wrap:break-word;min-width:0}h3{text-wrap:balance;overflow-wrap:break-word;min-width:0}p{margin:var(--space-2xs) 0;overflow-wrap:break-word}label{display:block;margin-bottom:var(--space-xs);font-size:12px;color:var(--text-2)}',
     'input[type=text],input[type=password],input[type=search],select{width:100%;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);color:var(--text);padding:var(--space-2xs) var(--space-xs);min-height:30px;font-size:12.5px;transition:border-color var(--dur-micro) var(--ease-out),background var(--dur-micro) var(--ease-out)}',
     'input::placeholder{color:var(--text-3)}',
     'input[type=text]:hover:not(:disabled),input[type=password]:hover:not(:disabled),input[type=search]:hover:not(:disabled),select:hover:not(:disabled){border-color:var(--accent)}',
@@ -11201,21 +11370,15 @@ function createPanel(win, controller, version, knowledge = null) {
     'button:focus-visible,summary:focus-visible,select:focus-visible{outline:2px solid var(--ring);outline-offset:2px}',
     'input:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}',
     '.course-toolbar{display:flex;align-items:center;gap:var(--space-xs);margin:var(--space-xs) 0 var(--space-2xs)}.course-toolbar select{width:104px;flex-shrink:0;min-height:28px;padding:var(--space-3xs) var(--space-2xs);font-size:12px;border:0;border-bottom:1px solid var(--border-strong);border-radius:0;background:transparent}.course-toolbar input{flex:1;min-width:0;min-height:28px;padding:var(--space-3xs) var(--space-2xs);font-size:12px;margin:0;border:0;border-bottom:1px solid var(--border-strong);border-radius:0;background:transparent}',
-    '.course-batch-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap;margin:0 0 var(--space-xs);padding-bottom:var(--space-2xs);border-bottom:1px solid var(--border)}.course-batch-row .muted{margin:0;font-size:11.5px;white-space:nowrap}.course-batch-row .buttons{margin:0;gap:var(--space-3xs)}.course-batch-row .buttons button{min-height:24px;padding:var(--space-3xs) var(--space-xs);font-size:11.5px;border-color:transparent;background:transparent;color:var(--text-2)}.course-batch-row .buttons button:hover:not(:disabled){background:var(--surface);color:var(--accent-text)}',
+    '.course-batch-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap;margin:0 0 var(--space-xs);padding-bottom:var(--space-2xs);border-bottom:1px solid var(--border)}.course-batch-row .muted{margin:0;font-size:11.5px;white-space:nowrap}.course-batch-row .buttons{margin:0;gap:var(--space-3xs)}.course-batch-row .buttons button{min-height:24px;padding:var(--space-3xs) var(--space-xs);font-size:11.5px;border-color:transparent;background:transparent;color:var(--text-2)}.course-batch-row .buttons button:hover:not(:disabled){background:var(--surface);color:var(--accent-text)}.course-batch-row .buttons button:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
     'article{border:0;border-top:1px solid var(--border);border-radius:0;padding:var(--space-xs) var(--space-2xs);margin:0;background:transparent;transition:background var(--dur-micro) var(--ease-out)}article h3{font-size:13px;font-weight:600;margin:0 0 var(--space-2xs);overflow-wrap:break-word;text-wrap:balance;min-width:0;color:var(--text)}',
     '.course{display:flex;align-items:flex-start;gap:var(--space-xs);margin:0;padding:var(--space-xs) var(--space-3xs);border-bottom:1px solid var(--border);color:var(--text)}.course:last-child{border-bottom:0}.course span{flex:1;overflow-wrap:break-word}.course small{display:block}.course button{font-size:11.5px;min-height:24px;padding:var(--space-3xs) var(--space-xs);flex-shrink:0}',
     'details{margin:var(--space-xs) 0}summary{cursor:pointer;color:var(--text-2);font-weight:500;font-size:12.5px;list-style:none}summary::-webkit-details-marker{display:none}',
     'pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11.5px/1.55 var(--mono);margin:var(--space-xs) 0;padding:var(--space-xs) var(--space-sm);background:var(--surface);color:var(--text-2);border:1px solid var(--border);border-radius:var(--radius-sm)}',
     '.candidate{width:100%;text-align:left;justify-content:flex-start;overflow-wrap:break-word;white-space:normal;margin:var(--space-2xs) 0}',
     '.separator{border-top:1px solid var(--border);margin-top:var(--space-xs);padding-top:var(--space-xs)}',
-    'details[data-settings]{margin:var(--space-xs) 0 0;padding:0;border:0;border-top:1px solid var(--border-strong);border-radius:0;background:transparent}',
-    'details[data-settings]>summary{padding:var(--space-xs) var(--space-3xs);display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);color:var(--text);font-size:12.5px;font-weight:600;transition:color var(--dur-micro) var(--ease-out)}',
-    'details[data-settings]>summary:hover{color:var(--accent-text)}',
-    'details[data-settings]>summary::after{content:"▸";color:var(--text-3);font-size:11px}details[data-settings][open]>summary::after{content:"▾"}',
-    'details[data-settings][open]>summary{border-bottom:1px solid var(--border)}',
     '.settings-sheet{padding:var(--space-2xs) 0;display:flex;flex-direction:column;gap:var(--space-sm);background:transparent}',
-    '.settings-group{margin:0;padding:var(--space-sm) 0 0;border:0;border-top:1px solid var(--border);border-radius:0;background:transparent}.settings-group:first-child,.settings-group[data-settings-group="study"]{border-top:0;padding-top:0}',
-    '.settings-lock-note{margin:0;padding:var(--space-xs) var(--space-sm);background:var(--surface);border-left:2px solid var(--border-strong);font-size:12px;color:var(--text-2)}',
+    '.settings-group{margin:0;padding:var(--space-sm) 0 0;border:0;border-top:1px solid var(--border);border-radius:0;background:transparent}.settings-group:first-child{border-top:0;padding-top:0}',
     '.settings-group label:last-child{margin-bottom:0}',
     '.settings-title{font-size:12px;font-weight:600;color:var(--text-3);margin:0 0 var(--space-xs)}',
     '.check-row{display:flex;align-items:center;gap:var(--space-xs);margin-bottom:var(--space-xs);cursor:pointer;color:var(--text);font-size:12.5px}',
@@ -11323,7 +11486,7 @@ function createPanel(win, controller, version, knowledge = null) {
     '.ai-advanced-body{margin-top:var(--space-xs);display:flex;flex-direction:column;gap:var(--space-xs)}',
     '.ai-footer-bar{display:flex;align-items:center;gap:var(--space-xs);flex-wrap:wrap;padding-top:var(--space-2xs)}',
     '.ai-save-status{display:block;font-size:11.5px;color:var(--text-3);min-height:1lh}',
-    '.kg-backdrop{position:fixed;inset:0;z-index:2147483647;background:var(--backdrop);display:flex;align-items:center;justify-content:center;padding:var(--space-lg)}',
+    '.kg-backdrop{position:fixed;inset:0;z-index:2147483646;background:var(--backdrop);display:flex;align-items:center;justify-content:center;padding:var(--space-lg)}',
     '.kg-dialog{position:relative;width:min(1120px,94vw);max-width:100%;height:min(760px,88dvh);display:flex;flex-direction:column;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-modal);overflow:hidden;animation:wdSheetIn var(--dur-short) var(--ease-out)}',
     '.kg-head{flex-shrink:0;padding:var(--space-md) var(--space-xl) 0;background:var(--bg);color:var(--text);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:var(--space-xs)}',
     '.kg-head-top{display:flex;align-items:center;justify-content:space-between;gap:var(--space-md)}',
@@ -11357,6 +11520,7 @@ function createPanel(win, controller, version, knowledge = null) {
     '.kg-more-panel{position:absolute;right:0;top:calc(100% + 4px);min-width:168px;z-index:30;padding:var(--space-2xs);border:1px solid var(--border-strong);border-radius:var(--radius-md);background:var(--bg);color:var(--text);box-shadow:var(--shadow-panel);display:flex;flex-direction:column;gap:var(--space-3xs);animation:wdMenuIn var(--dur-micro) var(--ease-out)}',
     '.kg-more-panel button{width:100%;justify-content:flex-start;border:0;background:transparent;padding:var(--space-xs) var(--space-sm);min-height:30px;font-size:12.5px;color:var(--text);font-weight:400}',
     '.kg-more-panel button:hover:not(:disabled){background:var(--surface)}',
+    '.kg-more-panel button:disabled{background:var(--disabled-bg);color:var(--disabled-text);border:1px solid var(--disabled-border);cursor:not-allowed}',
     '.kg-more-sep{height:1px;background:var(--border);margin:var(--space-2xs) var(--space-xs)}',
     '.kg-estimate{font-size:12px;color:var(--text-2);display:flex;flex-direction:column;gap:var(--space-2xs);line-height:1.5}',
     '.kg-banner{flex-shrink:0;font-size:12.5px;padding:var(--space-xs) var(--space-xl);background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn);white-space:pre-wrap;line-height:1.5}',
@@ -11422,7 +11586,7 @@ function createPanel(win, controller, version, knowledge = null) {
     '.kg-timeline-item{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-xs);padding:var(--space-xs) var(--space-2xs);border-bottom:1px solid var(--border);font-size:13.5px}.kg-timeline-item:last-child{border-bottom:0}',
     '.kg-timeline-text{flex:1;min-width:0;color:var(--text);overflow-wrap:break-word;line-height:1.65}',
     '.kg-timeline-seg-badge{font-size:12px;font-family:var(--mono);font-weight:500;color:var(--accent-text);font-variant-numeric:tabular-nums;flex-shrink:0}',
-    '.kg-time-btn,.kg-cite-btn{min-height:24px;padding:var(--space-3xs) var(--space-2xs);font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums;border:0;border-bottom:1px solid var(--accent-border);border-radius:0;background:transparent;color:var(--accent-text);flex-shrink:0;font-weight:500}',
+    '.kg-cite-btn{min-height:24px;padding:var(--space-3xs) var(--space-2xs);font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums;border:0;border-bottom:1px solid var(--accent-border);border-radius:0;background:transparent;color:var(--accent-text);flex-shrink:0;font-weight:500}',
     '.kg-cite-btn:hover:not(:disabled){background:var(--accent-soft);border-bottom-color:var(--accent)}',
     '.kg-cite-btn[data-cite-active="true"],.kg-inline-cite[data-cite-active="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);border-radius:var(--radius-xs);padding:var(--space-3xs) var(--space-xs);font-weight:500}',
     '.kg-cite-unverified,.kg-inline-cite.kg-cite-unverified{background:transparent;border:0;border-bottom:1px dashed var(--warn);border-radius:0;color:var(--warn);font-family:var(--sans);font-weight:600;padding:var(--space-3xs) var(--space-2xs)}',
@@ -11462,12 +11626,10 @@ function createPanel(win, controller, version, knowledge = null) {
     '.kg-qa-cites{display:flex;flex-wrap:wrap;gap:var(--space-xs);margin-top:var(--space-xs)}',
     '.kg-qa-cite{display:inline-flex;align-items:center;gap:var(--space-2xs);font-size:11.5px;font-family:var(--mono);min-height:24px;padding:var(--space-3xs) var(--space-xs);border-radius:var(--radius-xs);background:var(--bg);border:1px solid var(--border-strong);color:var(--accent-text)}',
     '.kg-qa-cite:hover:not(:disabled){border-color:var(--accent)}',
-    '.kg-inline-time{display:inline;min-height:0;padding:0 var(--space-2xs);margin:0 var(--space-3xs);font-family:var(--mono);font-size:12px;font-weight:500;border:0;border-bottom:1px solid var(--accent-border);border-radius:0;vertical-align:baseline;background:transparent;color:var(--accent-text)}',
     '.kg-qa-meta{font-size:11.5px;color:var(--text-3);margin-top:var(--space-2xs)}',
     '.kg-qa-noai{margin:0 var(--space-lg) var(--space-xs);padding:var(--space-xs) var(--space-sm);background:var(--warn-soft);border-left:2px solid var(--warn);color:var(--warn);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs)}',
     '.kg-qa-nosub{margin:0 var(--space-lg) var(--space-xs);padding:var(--space-xs) 0;color:var(--text-3);font-size:12px}',
     '.kg-qa-input-row{flex-shrink:0;padding:var(--space-sm) var(--space-lg);display:flex;align-items:center;gap:var(--space-xs);border-top:1px solid var(--border);background:var(--surface)}.kg-qa-input-row input{flex:1;min-width:0;padding:var(--space-2xs) var(--space-xs);min-height:32px;background:var(--bg);border:1px solid var(--border-strong);border-radius:var(--radius-sm)}.kg-qa-input-row input:disabled{background:var(--disabled-bg);border-color:var(--disabled-border);color:var(--disabled-text);cursor:not-allowed}.kg-qa-input-row button{flex-shrink:0;min-height:32px;padding:var(--space-2xs) var(--space-sm)}',
-    '.kg-qa-session-wrap{display:flex;align-items:center;gap:var(--space-xs);flex-wrap:nowrap;flex:1;min-width:0;overflow:hidden}',
     '.kg-qa-session-select{width:auto;max-width:140px;min-height:24px;padding:var(--space-3xs) var(--space-xs);font-size:11.5px;flex-shrink:0}',
     '.kg-score-bar{padding:var(--space-sm) var(--space-md);border-left:2px solid var(--success);background:var(--surface);color:var(--text);font-size:13.5px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:var(--space-sm);flex-wrap:wrap;font-variant-numeric:tabular-nums}',
     '.kg-score-bar[data-tone="mid"]{border-left-color:var(--accent)}',
@@ -11504,7 +11666,7 @@ function createPanel(win, controller, version, knowledge = null) {
     '.task-head{display:flex;align-items:flex-start;gap:var(--space-xs)}.task-head h3{flex:1;min-width:0}.sort-actions{display:flex;gap:var(--space-2xs);flex-shrink:0;opacity:.62;transition:opacity var(--dur-micro) var(--ease-out)}article:hover .sort-actions,article:focus-within .sort-actions{opacity:1}.sort-actions button{min-width:24px;min-height:24px;padding:var(--space-3xs) var(--space-2xs);font-size:11px;line-height:1;border-radius:var(--radius-xs);border-color:var(--border);color:var(--text-2)}.sort-handle{cursor:grab}.sort-handle:active{cursor:grabbing}article[data-drop=before]{border-top:2px solid var(--accent)}article[data-drop=after]{border-bottom:2px solid var(--accent)}article[data-dragging]{opacity:.55}',
     '.filter-input{margin:0}',
     'article[data-state=active]{background:var(--select-bg);margin:0 calc(-1 * var(--space-xs));padding:var(--space-xs) var(--space-sm);border-top-color:var(--select-border);box-shadow:inset 2px 0 var(--accent)}article[data-state=completed]{color:var(--text-3)}article[data-state=completed] h3{color:var(--text-3)}article[data-state=attention]{background:var(--warn-soft);margin:0 calc(-1 * var(--space-xs));padding:var(--space-xs) var(--space-sm);border-top-color:var(--warn-border)}',
-    '.task-priority{margin:var(--space-3xs) 0 var(--space-2xs)}.task-current{font-size:12px;color:var(--accent-text);white-space:pre-wrap;margin:var(--space-xs) 0}',
+    '.task-current{font-size:12px;color:var(--accent-text);white-space:pre-wrap;margin:var(--space-xs) 0}',
     '.course[data-state=active]{background:var(--bg);border:0;border-left:2px solid var(--accent);border-bottom:1px solid var(--border);border-radius:0;padding:var(--space-xs) var(--space-xs) var(--space-xs) var(--space-sm)}.course[data-state=active]>span>span,.course[data-state=active] small{color:var(--accent-text)}.course[data-state=active]>span>span{font-weight:600}.course[data-state=completed]{color:var(--text-3)}.course[data-state=attention] small{color:var(--warn)}',
     'progress{display:block;width:100%;height:3px;margin:var(--space-xs) 0;border:0;border-radius:2px;overflow:hidden;background:var(--surface-2);accent-color:var(--accent)}progress::-webkit-progress-bar{background:var(--surface-2)}progress::-webkit-progress-value{background:var(--accent);border-radius:2px}progress::-moz-progress-bar{background:var(--accent)}article[data-state=completed] progress{accent-color:var(--border-strong)}article[data-state=completed] progress::-webkit-progress-value{background:var(--border-strong)}article[data-state=completed] progress::-moz-progress-bar{background:var(--border-strong)}.course progress{margin-bottom:var(--space-3xs)}.playback-time{margin-top:var(--space-2xs);font-family:var(--mono);font-size:11.5px;font-variant-numeric:tabular-nums}.completed-actions{margin:var(--space-xs) 0}',
     '.compact-course,.course-caption,.current-name,.task-head h3{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.course>span{min-width:0}.one-line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.current-name{font-weight:600}.task-current small{color:inherit}.compact-notice{margin-top:var(--space-2xs);white-space:pre-wrap;overflow-wrap:break-word;color:var(--warn)}.task-current .playback-time{margin-top:var(--space-2xs)}.task-meta{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);margin:var(--space-2xs) 0}.task-meta p{margin:0;flex:1;min-width:0;font-size:12px;color:var(--text-2)}.detail-toggle{min-height:26px;padding:var(--space-3xs) var(--space-xs);font-size:12px;flex-shrink:0}',
@@ -11524,13 +11686,19 @@ function createPanel(win, controller, version, knowledge = null) {
   toastStack.dataset.wdToastStack = '';
   toastStack.setAttribute('aria-live', 'polite');
   const activeToasts = new Set();
+  const isImeComposing = ev => Boolean(ev?.isComposing || ev?.keyCode === 229);
   const dismissToast = entry => {
     if (!entry || !activeToasts.has(entry)) return;
     activeToasts.delete(entry);
     if (entry.timer !== null) { win.clearTimeout(entry.timer); entry.timer = null; }
     entry.node.remove();
   };
-  const showToast = ({ message: text = '', tone = 'info', duration = 2600, action = null } = {}) => {
+  const dismissToastsByScope = targetScope => {
+    for (const entry of [...activeToasts]) {
+      if (entry.scope === targetScope) dismissToast(entry);
+    }
+  };
+  const showToast = ({ message: text = '', tone = 'info', duration = 2600, action = null, scope = 'panel' } = {}) => {
     const clean = String(text || '').trim();
     if (!clean) return null;
     while (activeToasts.size >= 3) {
@@ -11541,11 +11709,12 @@ function createPanel(win, controller, version, knowledge = null) {
     node.className = 'wd-toast';
     node.dataset.wdToast = '';
     node.dataset.tone = tone;
+    node.dataset.scope = scope;
     node.setAttribute('role', tone === 'error' ? 'alert' : 'status');
     element('span', clean, node).className = 'wd-toast-text';
     const actWrap = element('div', '', node);
     actWrap.className = 'wd-toast-actions';
-    const entry = { node, timer: null, remaining: duration };
+    const entry = { node, scope, timer: null, remaining: duration };
     if (action?.label && typeof action.onClick === 'function') {
       const actBtn = element('button', action.label, actWrap);
       actBtn.type = 'button';
@@ -11565,7 +11734,7 @@ function createPanel(win, controller, version, knowledge = null) {
     }
     activeToasts.add(entry);
     const arm = () => {
-      if (tone === 'error' || entry.remaining <= 0) return;
+      if (!activeToasts.has(entry) || tone === 'error' || entry.remaining <= 0) return;
       if (entry.timer !== null) win.clearTimeout(entry.timer);
       entry.timer = win.setTimeout(() => dismissToast(entry), entry.remaining);
     };
@@ -11668,7 +11837,7 @@ function createPanel(win, controller, version, knowledge = null) {
   const searchActions = element('div', '', searchBox); searchActions.className = 'buttons';
   const searchButton = button('search', '搜索', searchActions, () => controller.search(target.value.trim())); searchButton.className = 'primary';
   button('collect', '读取当前页', searchActions, () => controller.collectDraft());
-  target.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); searchButton.click(); } });
+  target.addEventListener('keydown', event => { if (isImeComposing(event)) return; if (event.key === 'Enter') { event.preventDefault(); searchButton.click(); } });
   const candidates = element('div', '', addView); candidates.dataset.candidates = '';
   const draftBox = element('div', '', addView); draftBox.dataset.draft = '';
   const draftTitle = element('h3', '', draftBox);
@@ -12270,7 +12439,11 @@ function createPanel(win, controller, version, knowledge = null) {
     renderAiTestPlaceholder();
   };
 
+  let dismissUndoKeyToast = null;
+  const clearUndoKeyToast = () => { dismissUndoKeyToast?.(); dismissUndoKeyToast = null; };
+
   aiProvider.addEventListener('change', () => {
+    clearUndoKeyToast();
     const prevPreset = getAiProviderPreset(aiLastProviderId);
     const nextPreset = getAiProviderPreset(aiProvider.value);
     aiLastProviderId = aiProvider.value;
@@ -12305,6 +12478,7 @@ function createPanel(win, controller, version, knowledge = null) {
   });
 
   aiApiKey.addEventListener('input', () => {
+    clearUndoKeyToast();
     invalidateModels();
     if (!aiTestingConnection) renderAiTestPlaceholder();
   });
@@ -12323,6 +12497,7 @@ function createPanel(win, controller, version, knowledge = null) {
     persistAiSettings();
   });
   aiModel.addEventListener('keydown', ev => {
+    if (isImeComposing(ev)) return;
     if (ev.key === 'ArrowDown' && !aiDropdownOpen && aiFetchedModels.length) {
       ev.preventDefault();
       setModelDropdownOpen(true);
@@ -12354,6 +12529,7 @@ function createPanel(win, controller, version, knowledge = null) {
     renderAiModelOptions();
   });
   aiModelSearch.addEventListener('keydown', ev => {
+    if (isImeComposing(ev)) return;
     const items = getFilteredModelItems();
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
@@ -12397,6 +12573,7 @@ function createPanel(win, controller, version, knowledge = null) {
   }, false);
   aiSaveBtn.className = 'soft';
   const aiResetBtn = button('ai-reset', '恢复默认', aiActions, () => {
+    clearUndoKeyToast();
     const def = getAiProviderPreset('deepseek');
     aiProvider.value = def.id;
     aiLastProviderId = def.id;
@@ -12418,7 +12595,9 @@ function createPanel(win, controller, version, knowledge = null) {
   }, false);
   aiResetBtn.className = 'ghost';
   const aiClearBtn = button('ai-clear-key', '清空 Key', aiActions, () => {
+    clearUndoKeyToast();
     const prevKey = aiApiKey.value.trim() || kg.getSettings?.()?.apiKey || '';
+    const prevProvider = aiProvider.value;
     const res = kg.clearApiKey();
     aiApiKey.value = '';
     setKeyVisible(false);
@@ -12429,13 +12608,16 @@ function createPanel(win, controller, version, knowledge = null) {
     aiSaveStatus.textContent = res.ok ? '已清空本地 API Key' : (res.error || '清空失败');
     renderAiTestPlaceholder();
     if (res.ok && prevKey) {
-      showToast({
+      dismissUndoKeyToast = showToast({
         message: '已清空本地 API Key',
         duration: 6000,
+        scope: 'panel',
         action: {
           label: '撤销',
           actionName: 'wd-undo-clear-key',
           onClick: () => {
+            dismissUndoKeyToast = null;
+            if (aiProvider.value !== prevProvider || aiApiKey.value.trim()) return;
             const restoreRes = kg.saveSettings({ ...readAiFormValues(), apiKey: prevKey });
             if (restoreRes.ok) {
               aiApiKey.value = prevKey;
@@ -12667,16 +12849,36 @@ function createPanel(win, controller, version, knowledge = null) {
   let kgPendingQuestion = null;
   let kgProgressTimer = null;
   let kgElapsedTimer = null;
+  let kgProgressDeterminate = false;
   let kgStartedAt = 0;
   let kgBannerBaseText = '';
   let kgEscHandler = null;
+  let kgModalSessionId = 0;
+  let kgAnalyzeSeq = 0;
+  let kgQaSeq = 0;
+  let kgQuizSeq = 0;
+  let kgMapRenderSeq = 0;
+  let kgMapFitTimer = null;
+  let dismissUndoQaToast = null;
+  let dismissRetryQaToast = null;
+  let dismissRetryQuizToast = null;
+  const clearQaToasts = () => {
+    dismissUndoQaToast?.(); dismissUndoQaToast = null;
+    dismissRetryQaToast?.(); dismissRetryQaToast = null;
+  };
+  const clearQuizToasts = () => {
+    dismissRetryQuizToast?.(); dismissRetryQuizToast = null;
+  };
   const syncKgAbortControls = () => {
     if (!kgModal) return;
-    kgModal.abortBtn.hidden = !(kgRunning || kgQaBusy || kgQuizBusy);
+    const anyBusy = Boolean(kgRunning || kgQaBusy || kgQuizBusy);
+    kgModal.abortBtn.hidden = !anyBusy;
+    if (kgModal.secPicker) kgModal.secPicker.disabled = anyBusy;
   };
   const stopKgProgress = () => {
     if (kgProgressTimer !== null) { win.clearTimeout(kgProgressTimer); kgProgressTimer = null; }
     if (kgElapsedTimer !== null) { win.clearInterval(kgElapsedTimer); kgElapsedTimer = null; }
+    kgProgressDeterminate = false;
     kgStartedAt = 0;
     kgBannerBaseText = '';
     if (kgModal?.progressTrack) {
@@ -12689,10 +12891,12 @@ function createPanel(win, controller, version, knowledge = null) {
     if (typeof baseText === 'string') kgBannerBaseText = baseText;
     if (!kgModal?.progressTrack) return;
     if (Number.isFinite(ratio)) {
+      kgProgressDeterminate = true;
       delete kgModal.progressTrack.dataset.indeterminate;
       const clamped = Math.max(0.08, Math.min(0.96, ratio));
       kgModal.progressFill.style.transform = `scaleX(${clamped.toFixed(3)})`;
     } else {
+      kgProgressDeterminate = false;
       kgModal.progressTrack.dataset.indeterminate = 'true';
       kgModal.progressFill.style.transform = '';
     }
@@ -12705,7 +12909,9 @@ function createPanel(win, controller, version, knowledge = null) {
       kgProgressTimer = null;
       if (!kgModal?.progressTrack || !kgRunning) return;
       kgModal.progressTrack.hidden = false;
-      kgModal.progressTrack.dataset.indeterminate = 'true';
+      if (!kgProgressDeterminate) {
+        kgModal.progressTrack.dataset.indeterminate = 'true';
+      }
     }, 500);
     kgElapsedTimer = win.setInterval(() => {
       if (!kgModal || !kgRunning || !kgStartedAt) return;
@@ -12729,12 +12935,22 @@ function createPanel(win, controller, version, knowledge = null) {
       element('div', '', card).className = 'kg-skel-line is-short';
     }
   };
-  const destroyKgMap = () => { try { kgMapHandle?.destroy?.(); } catch { /* ignore */ } kgMapHandle = null; kgMapRenderedFor = null; };
+  const destroyKgMap = () => {
+    kgMapRenderSeq += 1;
+    if (kgMapFitTimer !== null) { win.clearTimeout(kgMapFitTimer); kgMapFitTimer = null; }
+    try { kgMapHandle?.destroy?.(); } catch { /* ignore */ }
+    kgMapHandle = null;
+    kgMapRenderedFor = null;
+  };
   const closeKnowledgeModal = () => {
+    kgModalSessionId += 1;
     kg.abort();
     try { kgQaAbort?.abort?.(); } catch { /* ignore */ }
     try { kgQuizAbort?.abort?.(); } catch { /* ignore */ }
     stopKgProgress();
+    clearQaToasts();
+    clearQuizToasts();
+    dismissToastsByScope('modal');
     if (kgEscHandler) {
       try { win.removeEventListener('keydown', kgEscHandler); } catch { /* ignore */ }
       kgEscHandler = null;
@@ -12971,6 +13187,9 @@ function createPanel(win, controller, version, knowledge = null) {
     if (citation.rawNote && citation.rawNote !== citation.rawQuote) element('div', `AI 依据说明：${citation.rawNote}`, detailBox);
     if (citation.excerpt) {
       element('div', `该编号 ${citation.displayId || ''} 对应的实际原字幕：「${citation.excerpt}」`, detailBox);
+    }
+    if (useMargin && !autoPreview && kgModal.marginEvidence) {
+      kgModal.marginEvidence.scrollTop = 0;
     }
   };
 
@@ -13437,29 +13656,44 @@ function createPanel(win, controller, version, knowledge = null) {
 
   const ensureKgMapRendered = async () => {
     if (!kgModal || !kgLastResult?.markdown) return;
+    const sid = kgModalSessionId;
+    const targetSvg = kgModal.svg;
     const token = `${kgLastResult.tree?.generatedAt || ''}:${kgLastResult.markdown.length}`;
     const fitSoon = () => {
-      if (typeof win.requestAnimationFrame === 'function') win.requestAnimationFrame(() => kgMapHandle?.fit?.());
-      else kgMapHandle?.fit?.();
-      if (typeof win.setTimeout === 'function') win.setTimeout(() => kgMapHandle?.fit?.(), 120);
+      if (typeof win.requestAnimationFrame === 'function') {
+        win.requestAnimationFrame(() => { if (sid === kgModalSessionId) kgMapHandle?.fit?.(); });
+      } else {
+        kgMapHandle?.fit?.();
+      }
+      if (typeof win.setTimeout === 'function') {
+        if (kgMapFitTimer !== null) win.clearTimeout(kgMapFitTimer);
+        kgMapFitTimer = win.setTimeout(() => {
+          kgMapFitTimer = null;
+          if (sid === kgModalSessionId) kgMapHandle?.fit?.();
+        }, 120);
+      }
     };
     if (kgMapRenderedFor === token && kgMapHandle) {
       if (kgActiveTab === 'map') fitSoon();
       return;
     }
     destroyKgMap();
+    const renderSeq = ++kgMapRenderSeq;
     kgModal.engineFoot.textContent = '正在渲染交互导图…';
-    kgMapHandle = await renderKnowledgeMindmap({
-      svg: kgModal.svg,
+    const nextHandle = await renderKnowledgeMindmap({
+      svg: targetSvg,
       markdown: kgLastResult.markdown,
       onSeek: handleKgSeek,
       ...(kg.mapOptions || {}),
     });
-    kgMapRenderedFor = token;
-    if (kgModal) {
-      kgModal.engineFoot.textContent = '滚轮缩放，拖拽画布，点击节点折叠或点击时间跳播';
-      if (kgActiveTab === 'map') fitSoon();
+    if (sid !== kgModalSessionId || renderSeq !== kgMapRenderSeq || !kgModal || kgModal.svg !== targetSvg) {
+      try { nextHandle?.destroy?.(); } catch { /* ignore */ }
+      return;
     }
+    kgMapHandle = nextHandle;
+    kgMapRenderedFor = token;
+    kgModal.engineFoot.textContent = '滚轮缩放，拖拽画布，点击节点折叠或点击时间跳播';
+    if (kgActiveTab === 'map') fitSoon();
   };
 
   let kgFocusSectionId = null;
@@ -13666,9 +13900,12 @@ function createPanel(win, controller, version, knowledge = null) {
       }
       kgModal.qaSessionSelect.value = kgActiveChatSessionId;
       kgModal.qaSessionSelect.hidden = sessions.length <= 1 && curSession?.kind !== 'deepdive';
+      kgModal.qaSessionSelect.disabled = kgQaBusy;
     }
+    if (kgModal.qaNewSessionBtn) kgModal.qaNewSessionBtn.disabled = kgQaBusy;
     kgModal.qaToggleBtn.textContent = kgQaExpanded ? '收起 ▾' : `展开 (${messages.length}) ▴`;
     kgModal.qaClearBtn.hidden = messages.length === 0;
+    kgModal.qaClearBtn.disabled = kgQaBusy;
     kgModal.qaNoSub.hidden = focusedHasSub;
     if (!focusedHasSub) {
       kgModal.qaNoSub.textContent = '本课无字幕，暂不可提问';
@@ -13801,10 +14038,16 @@ function createPanel(win, controller, version, knowledge = null) {
       renderQaDock();
       return;
     }
+    const reqModalSid = kgModalSessionId;
+    const reqSeq = ++kgQaSeq;
+    const reqCourseId = getCurrentCourseId();
+    const reqSectionId = focused.sectionId || 'current';
+    const reqSessionId = kgActiveChatSessionId;
+    clearQaToasts();
     kgPendingQuestion = {
-      courseId: getCurrentCourseId(),
-      sectionId: focused.sectionId || 'current',
-      sessionId: kgActiveChatSessionId,
+      courseId: reqCourseId,
+      sectionId: reqSectionId,
+      sessionId: reqSessionId,
       text: question,
     };
     kgModal.qaInput.value = '';
@@ -13820,7 +14063,7 @@ function createPanel(win, controller, version, knowledge = null) {
       const res = await askSectionQuestion({
         win,
         courseTitle: kgLastResult?.tree?.courseTitle || '当前课程',
-        courseId: getCurrentCourseId(),
+        courseId: reqCourseId,
         section: focused,
         question,
         sessionId: kgActiveChatSessionId,
@@ -13829,7 +14072,7 @@ function createPanel(win, controller, version, knowledge = null) {
         fetchFn: deps.fetchFn,
         signal: kgQaAbort?.signal,
       });
-      if (!kgModal) return;
+      if (reqModalSid !== kgModalSessionId || reqSeq !== kgQaSeq || !kgModal) return;
       kgPendingQuestion = null;
       if (res.ok) {
         if (res.sessionId) kgActiveChatSessionId = res.sessionId;
@@ -13844,24 +14087,38 @@ function createPanel(win, controller, version, knowledge = null) {
         const errMsg = res.error || 'AI 提问失败。';
         setKgBanner(errMsg, 'warn');
         if (!res.aborted) {
-          showToast({
+          dismissRetryQaToast = showToast({
             message: errMsg,
             tone: 'error',
             duration: 0,
-            action: { label: '重试', actionName: 'wd-retry-qa', onClick: () => void handleQaSend(question) },
+            scope: 'modal',
+            action: {
+              label: '重试',
+              actionName: 'wd-retry-qa',
+              onClick: () => {
+                dismissRetryQaToast = null;
+                if (reqModalSid !== kgModalSessionId || !kgModal || kgQaBusy) return;
+                if (getCurrentCourseId() !== reqCourseId || String(resolveFocusedSection()?.sectionId || 'current') !== String(reqSectionId)) return;
+                if (kgActiveChatSessionId !== reqSessionId) return;
+                void handleQaSend(question);
+              },
+            },
           });
         }
       }
     } finally {
-      kgPendingQuestion = null;
-      kgQaBusy = false;
-      syncKgAbortControls();
-      renderQaDock();
+      if (reqModalSid === kgModalSessionId && reqSeq === kgQaSeq) {
+        kgPendingQuestion = null;
+        kgQaBusy = false;
+        syncKgAbortControls();
+        renderQaDock();
+      }
     }
   };
 
   const startWrongQuestionDeepDive = (question, chosenIndex, focusedSection) => {
-    if (!kgModal || !question) return;
+    if (!kgModal || !question || kgQaBusy) return;
+    clearQaToasts();
     const courseId = getCurrentCourseId();
     const sectionId = focusedSection?.sectionId || 'current';
     const segIdx = getSectionSegmentIndex(sectionId);
@@ -14082,6 +14339,11 @@ function createPanel(win, controller, version, knowledge = null) {
       setKgBanner(focused.subtitleReason || '本课无字幕：该课节没有 AI 字幕，因此无法基于字幕出题。', 'warn');
       return;
     }
+    const reqModalSid = kgModalSessionId;
+    const reqSeq = ++kgQuizSeq;
+    const reqCourseId = getCurrentCourseId();
+    const reqSectionId = focused.sectionId || 'current';
+    clearQuizToasts();
     switchKgTab('quiz');
     kgQuizBusy = true;
     syncKgAbortControls();
@@ -14094,7 +14356,7 @@ function createPanel(win, controller, version, knowledge = null) {
       const res = await generateSectionQuiz({
         win,
         courseTitle: kgLastResult?.tree?.courseTitle || '当前课程',
-        courseId: getCurrentCourseId(),
+        courseId: reqCourseId,
         section: focused,
         settings: kg.getSettings(),
         forceRefresh,
@@ -14102,7 +14364,7 @@ function createPanel(win, controller, version, knowledge = null) {
         fetchFn: deps.fetchFn,
         signal: kgQuizAbort?.signal,
       });
-      if (!kgModal) return;
+      if (reqModalSid !== kgModalSessionId || reqSeq !== kgQuizSeq || !kgModal) return;
       if (res.ok) {
         setKgBanner(res.fromCache
           ? `已加载《${focused.title}》本地缓存试题（0 token）；可继续作答或点「重新出题」。`
@@ -14111,24 +14373,40 @@ function createPanel(win, controller, version, knowledge = null) {
         const errMsg = res.error || 'AI 出题失败。';
         setKgBanner(errMsg, 'warn');
         if (!res.aborted) {
-          showToast({
+          dismissRetryQuizToast = showToast({
             message: errMsg,
             tone: 'error',
             duration: 0,
-            action: { label: '重试', actionName: 'wd-retry-quiz', onClick: () => void runSectionQuiz({ forceRefresh }) },
+            scope: 'modal',
+            action: {
+              label: '重试',
+              actionName: 'wd-retry-quiz',
+              onClick: () => {
+                dismissRetryQuizToast = null;
+                if (reqModalSid !== kgModalSessionId || !kgModal || kgQuizBusy) return;
+                if (getCurrentCourseId() !== reqCourseId || String(resolveFocusedSection()?.sectionId || 'current') !== String(reqSectionId)) return;
+                void runSectionQuiz({ forceRefresh });
+              },
+            },
           });
         }
       }
     } finally {
-      kgQuizBusy = false;
-      syncKgAbortControls();
-      renderQuizPane();
+      if (reqModalSid === kgModalSessionId && reqSeq === kgQuizSeq) {
+        kgQuizBusy = false;
+        syncKgAbortControls();
+        renderQuizPane();
+      }
     }
   };
 
   const openKnowledgeModal = async ({ courseId = null, targetSectionId = null, scope = null, initialTab = 'quick' } = {}) => {
     if (!kgModal) {
-      const backdrop = element('div', '', root); backdrop.className = 'kg-backdrop'; backdrop.dataset.knowledgeModal = '';
+      kgModalSessionId += 1;
+      const backdrop = document.createElement('div');
+      backdrop.className = 'kg-backdrop';
+      backdrop.dataset.knowledgeModal = '';
+      root.insertBefore(backdrop, toastStack);
       const dialog = element('div', '', backdrop); dialog.className = 'kg-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-label', '课程知识点导览与导图');
       const head = element('div', '', dialog); head.className = 'kg-head';
       const headTop = element('div', '', head); headTop.className = 'kg-head-top';
@@ -14178,6 +14456,12 @@ function createPanel(win, controller, version, knowledge = null) {
       const secPickerWrap = element('div', '', row2Right); secPickerWrap.className = 'kg-sec-picker-wrap'; secPickerWrap.hidden = true;
       const secPicker = element('select', '', secPickerWrap); secPicker.className = 'kg-sec-picker'; secPicker.dataset.kgSectionPicker = ''; secPicker.setAttribute('aria-label', '选择当前查看与问答的课节');
       secPicker.addEventListener('change', async () => {
+        if (kgRunning || kgQaBusy || kgQuizBusy) {
+          syncSectionPicker();
+          return;
+        }
+        clearQaToasts();
+        clearQuizToasts();
         kgFocusSectionId = secPicker.value || null;
         kgActiveChatSessionId = null;
         await runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: false, preferCacheOnOpen: true });
@@ -14201,9 +14485,9 @@ function createPanel(win, controller, version, knowledge = null) {
         if (!fullMd) return;
         if (win.navigator?.clipboard?.writeText) {
           await win.navigator.clipboard.writeText(fullMd);
-          showToast({ message: '已复制 Markdown 讲义', duration: 2400 });
+          showToast({ message: '已复制 Markdown 讲义', duration: 2400, scope: 'modal' });
         } else {
-          showToast({ message: '请切至 Markdown 标签手动复制', duration: 3000 });
+          showToast({ message: '请切至 Markdown 标签手动复制', duration: 3000, scope: 'modal' });
         }
       }, false);
       const dlMdBtn = button('kg-download-md', '导出 .md 文件', morePanel, () => {
@@ -14216,7 +14500,7 @@ function createPanel(win, controller, version, knowledge = null) {
         const safeName = String(kgLastResult.tree?.courseTitle || '课程导览').replace(/[\\/:*?"<>|\x00-\x1f]+/gu, '_').slice(0, 60);
         a.href = url; a.download = `${safeName}-知识点导览.md`; a.click();
         win.URL.revokeObjectURL(url);
-        showToast({ message: `已导出 ${safeName}-知识点导览.md`, duration: 2600 });
+        showToast({ message: `已导出 ${safeName}-知识点导览.md`, duration: 2600, scope: 'modal' });
       }, false);
 
       dialog.addEventListener('click', ev => {
@@ -14257,6 +14541,11 @@ function createPanel(win, controller, version, knowledge = null) {
       const qaBarSub = element('div', '', qaBar); qaBarSub.className = 'kg-qa-bar-sub';
       const qaSessionSelect = element('select', '', qaBarSub); qaSessionSelect.className = 'kg-qa-session-select'; qaSessionSelect.dataset.kgQaSession = ''; qaSessionSelect.setAttribute('aria-label', '选择问答会话'); qaSessionSelect.hidden = true;
       qaSessionSelect.addEventListener('change', () => {
+        if (kgQaBusy) {
+          qaSessionSelect.value = kgActiveChatSessionId || '';
+          return;
+        }
+        clearQaToasts();
         const sec = resolveFocusedSection();
         kgActiveChatSessionId = qaSessionSelect.value || null;
         switchSectionChatSession(win, getCurrentCourseId(), sec?.sectionId || 'current', kgActiveChatSessionId);
@@ -14264,6 +14553,8 @@ function createPanel(win, controller, version, knowledge = null) {
       });
       const qaBarActions = element('div', '', qaBarSub); qaBarActions.className = 'diag-actions';
       const qaNewSessionBtn = button('kg-qa-new-session', '+ 新会话', qaBarActions, () => {
+        if (kgQaBusy) return;
+        clearQaToasts();
         const sec = resolveFocusedSection();
         const created = createSectionChatSession(win, getCurrentCourseId(), sec?.sectionId || 'current', { kind: 'general' });
         kgActiveChatSessionId = created.sessionId;
@@ -14272,24 +14563,34 @@ function createPanel(win, controller, version, knowledge = null) {
       }, false); qaNewSessionBtn.className = 'ghost';
       const qaToggleBtn = button('kg-qa-toggle', '收起 ▾', qaBarActions, () => { kgQaExpanded = !kgQaExpanded; renderQaDock(); }, false); qaToggleBtn.className = 'ghost';
       const qaClearBtn = button('kg-qa-clear', '清空', qaBarActions, () => {
+        if (kgQaBusy) return;
+        clearQaToasts();
         const sec = resolveFocusedSection();
         const cid = getCurrentCourseId();
         const sid = sec?.sectionId || 'current';
+        const reqModalSid = kgModalSessionId;
         const prevSessionId = kgActiveChatSessionId;
         const prevMessages = [...(loadSectionChat(win, cid, sid, prevSessionId).messages || [])];
         clearSectionChat(win, cid, sid, prevSessionId);
         renderQaDock();
         if (prevMessages.length) {
-          showToast({
+          dismissUndoQaToast = showToast({
             message: `已清空 ${prevMessages.length} 条问答记录`,
             duration: 6000,
+            scope: 'modal',
             action: {
               label: '撤销',
               actionName: 'wd-undo-clear-qa',
               onClick: () => {
+                dismissUndoQaToast = null;
+                if (reqModalSid !== kgModalSessionId || !kgModal || kgQaBusy) return;
+                const currentMsgs = loadSectionChat(win, cid, sid, prevSessionId).messages || [];
+                if (currentMsgs.length > 0) return;
                 saveSectionChat(win, cid, sid, prevMessages, prevSessionId);
-                kgActiveChatSessionId = prevSessionId;
-                renderQaDock();
+                if (getCurrentCourseId() === cid && String(resolveFocusedSection()?.sectionId || 'current') === String(sid)) {
+                  kgActiveChatSessionId = prevSessionId;
+                  renderQaDock();
+                }
               },
             },
           });
@@ -14302,11 +14603,11 @@ function createPanel(win, controller, version, knowledge = null) {
       const qaThread = element('div', '', qaDock); qaThread.className = 'kg-qa-thread'; qaThread.dataset.kgQaThread = ''; qaThread.hidden = true;
       const qaInputRow = element('div', '', qaDock); qaInputRow.className = 'kg-qa-input-row';
       const qaInput = element('input', '', qaInputRow); qaInput.type = 'text'; qaInput.name = 'kg-qa-input'; qaInput.dataset.kgQaInput = ''; qaInput.setAttribute('aria-label', '向 AI 提问');
-      qaInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); void handleQaSend(); } });
+      qaInput.addEventListener('keydown', ev => { if (isImeComposing(ev)) return; if (ev.key === 'Enter') { ev.preventDefault(); void handleQaSend(); } });
       const qaSendBtn = button('kg-qa-send', '发送', qaInputRow, () => handleQaSend(), false); qaSendBtn.className = 'soft';
 
       kgEscHandler = ev => {
-        if (ev.key !== 'Escape' || !kgModal) return;
+        if (isImeComposing(ev) || ev.key !== 'Escape' || !kgModal) return;
         if (moreMenu.open) { moreMenu.open = false; ev.preventDefault(); return; }
         if (metaFold.open) { metaFold.open = false; ev.preventDefault(); return; }
         const activeEl = root.activeElement;
@@ -14323,6 +14624,21 @@ function createPanel(win, controller, version, knowledge = null) {
       win.addEventListener('keydown', kgEscHandler);
 
       kgModal = { backdrop, dialog, workspace, kgTitle, kgBadge, kgScopeBadge, kgCacheBadge, zeroBtn, secAiBtn, courseAiBtn, quizAiBtn, regenBtn, abortBtn, mapControls, secPickerWrap, secPicker, metaFold, metaSummary, estimateBar, progressTrack, progressFill, banner, subDiagWrap, subDiagPre, tabButtons, fitBtn, quickPane, detailPane, quizPane, mapPane, svg, engineFoot, mdPane, mdPre, marginEvidence, evidenceEmpty, evidenceSlot, qaDock, qaTitle, qaSessionSelect, qaNewSessionBtn, qaToggleBtn, qaClearBtn, qaNoSub, qaNoAi, qaThread, qaInput, qaSendBtn };
+    } else {
+      kgModalSessionId += 1;
+      kg.abort();
+      try { kgQaAbort?.abort?.(); } catch { /* ignore */ }
+      try { kgQuizAbort?.abort?.(); } catch { /* ignore */ }
+      stopKgProgress();
+      clearQaToasts();
+      clearQuizToasts();
+      dismissToastsByScope('modal');
+      destroyKgMap();
+      kgRunning = false;
+      kgQaBusy = false;
+      kgQuizBusy = false;
+      kgPendingQuestion = null;
+      syncKgAbortControls();
     }
     kgViewingCourseId = courseId ? String(courseId) : (getLiveCourseId() || null);
     kgFocusSectionId = targetSectionId || null;
@@ -14381,6 +14697,8 @@ function createPanel(win, controller, version, knowledge = null) {
   };
   const runKnowledge = async ({ courseId = kgViewingCourseId, scope, sectionId = null, useAi, forceRefresh = false, preferCacheOnOpen = false }) => {
     if (!kgModal || kgRunning) return;
+    const reqModalSid = kgModalSessionId;
+    const reqSeq = ++kgAnalyzeSeq;
     if (courseId) kgViewingCourseId = String(courseId);
     setKgBusy(true);
     const startBanner = useAi ? (forceRefresh ? '正在重新请求 AI 生成结构化学习卡片…' : '正在读取课程字幕并生成 AI 学习卡片…') : '正在读取课程字幕并加载速览…';
@@ -14398,7 +14716,7 @@ function createPanel(win, controller, version, knowledge = null) {
         forceRefresh,
         preferCacheOnOpen,
         onProgress: p => {
-          if (!kgModal) return;
+          if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
           if (p.stage === 'section') {
             const msg = `AI 分段分析进度：${p.done + 1}/${p.total} ${p.title || ''}`.trim();
             setKgBanner(msg, 'info');
@@ -14414,7 +14732,7 @@ function createPanel(win, controller, version, knowledge = null) {
           }
         },
       });
-      if (!kgModal) return;
+      if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
       kgLastResult = result;
       if (result.courseData?.courseId) kgViewingCourseId = String(result.courseData.courseId);
       kgLastScope = result.tree?.scope || scope;
@@ -14507,9 +14825,16 @@ function createPanel(win, controller, version, knowledge = null) {
       setKgBusy(false);
       void ensureKgMapRendered();
     } catch (err) {
+      if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
+      if (kgModal.quickPane.querySelector('[data-kg-skeleton]')) {
+        kgModal.quickPane.replaceChildren();
+        element('p', '导览加载失败，请重试或查看上方提示。', kgModal.quickPane).className = 'muted';
+      }
       setKgBanner(`导览生成异常：${err?.message || err}`, 'warn');
     } finally {
-      setKgBusy(false);
+      if (reqModalSid === kgModalSessionId && reqSeq === kgAnalyzeSeq) {
+        setKgBusy(false);
+      }
     }
   };
   const taskNodes = new Map(); let candidateSignature = ''; let draftSubjectId = null;

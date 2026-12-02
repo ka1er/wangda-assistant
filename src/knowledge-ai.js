@@ -3,6 +3,7 @@ import { cleanAndSegmentCues, formatTimestamp, parseTimestampToSeconds, buildZer
 import { assignStableSegmentIds, buildSegmentIndex, buildCourseSegmentIndex, normalizeSegmentId, verifyCitation } from './knowledge-citations.js';
 
 export const WD_AI_CACHE_SCHEMA_VERSION = WD_CACHE_SCHEMA_VERSION;
+export const WD_AI_CHAT_TIMEOUT_MS = 180000;
 
 export const WD_AI_STORAGE_KEYS = {
   config: WD_GM_STORAGE_KEYS.config,
@@ -518,11 +519,7 @@ export function classifyAiNetworkError(err, { transport = 'auto', hadGm = false 
   };
 }
 
-function wdKaiMapHttpError(status, bodyText, extra = {}) {
-  return classifyAiHttpError({ status, bodyText, ...extra }).message;
-}
-
-function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = null, timeoutMs = 45000, signal, anonymous = true }) {
+function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, anonymous = true }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       const e = new Error('用户已取消请求');
@@ -585,7 +582,7 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
   });
 }
 
-async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, body = null, timeoutMs = 45000, signal, credentials = 'omit' }) {
+async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, credentials = 'omit' }) {
   if (typeof fetchFn !== 'function') {
     const e = new Error('当前环境不支持页面 fetch');
     e.wdNetwork = true;
@@ -638,7 +635,7 @@ async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, b
 }
 
 export async function sendAiHttpRequest(options) {
-  const { transport = 'auto', gmRequest, fetchFn, url, method = 'POST', headers = {}, body = null, timeoutMs = 45000, signal } = options;
+  const { transport = 'auto', gmRequest, fetchFn, url, method = 'POST', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal } = options;
   const hasGm = typeof gmRequest === 'function';
   const hasFetch = typeof fetchFn === 'function';
   if (transport === 'gm') {
@@ -657,10 +654,11 @@ export async function sendAiHttpRequest(options) {
     try {
       return await wdKaiGmRequest(gmRequest, { url, method, headers, body, timeoutMs, signal, anonymous: true });
     } catch (gmErr) {
-      if (signal?.aborted || gmErr?.wdAborted || !hasFetch) throw gmErr;
+      if (signal?.aborted || gmErr?.wdAborted || gmErr?.wdTimeout || !hasFetch) throw gmErr;
       try {
         return await wdKaiFetchRequest(fetchFn, { url, method, headers, body, timeoutMs, signal, credentials: 'omit' });
-      } catch {
+      } catch (fetchErr) {
+        if (signal?.aborted || fetchErr?.wdAborted || fetchErr?.wdTimeout) throw fetchErr;
         throw gmErr;
       }
     }
@@ -686,7 +684,7 @@ export function buildAiAuthHeaders(settings = {}, protocol = 'openai', { include
   return headers;
 }
 
-function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature = 0.2, maxTokens = null, useMaxCompletionTokens = false }) {
+function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature = 0.2, maxTokens = null, useMaxCompletionTokens = false, stream = false }) {
   const list = Array.isArray(messages) ? messages : [];
   if (protocol === 'anthropic') {
     const systemParts = [];
@@ -704,6 +702,7 @@ function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature =
     };
     if (systemParts.length) payload.system = systemParts.join('\n\n');
     if (typeof temperature === 'number' && Number.isFinite(temperature)) payload.temperature = temperature;
+    if (stream) payload.stream = true;
     return payload;
   }
   if (protocol === 'gemini') {
@@ -734,47 +733,209 @@ function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature =
     if (useMaxCompletionTokens) payload.max_completion_tokens = maxTokens;
     else payload.max_tokens = maxTokens;
   }
+  if (stream) payload.stream = true;
   return payload;
 }
 
-function wdKaiExtractChatContent(envelope, protocol = 'openai', { allowEmptyText = false } = {}) {
+function wdKaiStripThinkTagsDetailed(text) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return { text: '', sawThink: false };
+  const hasOpen = /<think>/iu.test(raw);
+  const hasClose = /<\/think>/iu.test(raw);
+  if (!hasOpen && !hasClose) return { text: raw, sawThink: false };
+  let cleaned = raw;
+  if (hasOpen && hasClose) {
+    cleaned = cleaned.replace(/<think>[\s\S]*?<\/think>/giu, '');
+  }
+  if (/<\/think>/iu.test(cleaned)) {
+    const closeMatches = [...cleaned.matchAll(/<\/think>/giu)];
+    const last = closeMatches.at(-1);
+    if (last) cleaned = cleaned.slice(last.index + last[0].length);
+  }
+  const openIdx = cleaned.search(/<think>/iu);
+  if (openIdx >= 0) {
+    cleaned = cleaned.slice(0, openIdx);
+  }
+  return { text: cleaned.trim(), sawThink: true };
+}
+
+function wdKaiStripThinkTags(text) {
+  return wdKaiStripThinkTagsDetailed(text).text;
+}
+
+function wdKaiExtractChatContent(envelope, protocol = 'openai', { allowEmptyText = false, apiKey = '' } = {}) {
   if (!envelope || typeof envelope !== 'object') {
     throw new Error('接口响应体不是合法 JSON 对象');
+  }
+  if (envelope.error || envelope.type === 'error') {
+    const rawErr = envelope?.error?.message || (typeof envelope?.error === 'string' ? envelope.error : '') || envelope?.message || '服务端返回错误';
+    throw new Error(`接口返回错误（${redactAiSecret(String(rawErr), apiKey).slice(0, 120)}）`);
   }
   if (protocol === 'anthropic') {
     const blocks = Array.isArray(envelope.content) ? envelope.content : null;
     if (!blocks) throw new Error('接口响应缺少 content 字段（请确认 Base URL 为 Anthropic 兼容端点）');
-    const text = blocks
+    const hasThinking = blocks.some(b => b && b.type === 'thinking');
+    const rawText = blocks
       .filter(b => b && (b.type === 'text' || typeof b.text === 'string'))
       .map(b => String(b.text || ''))
       .join('')
       .trim();
-    if (!text && !allowEmptyText && !blocks.length) throw new Error('模型未返回有效文本内容');
+    const { text, sawThink } = wdKaiStripThinkTagsDetailed(rawText);
+    if (!text && !allowEmptyText) {
+      if (hasThinking || sawThink) {
+        throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
+      }
+      throw new Error('模型未返回有效文本内容');
+    }
     return text;
   }
   if (protocol === 'gemini') {
     const candidates = Array.isArray(envelope.candidates) ? envelope.candidates : null;
     if (!candidates || !candidates.length) throw new Error('接口响应缺少 candidates 字段（请确认 Base URL 为 Gemini 原生端点）');
     const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
-    const text = parts.map(p => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
-    if (!text && !allowEmptyText) throw new Error('模型未返回有效文本内容');
+    const rawText = parts.map(p => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
+    const { text, sawThink } = wdKaiStripThinkTagsDetailed(rawText);
+    if (!text && !allowEmptyText) {
+      if (sawThink) {
+        throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
+      }
+      throw new Error('模型未返回有效文本内容');
+    }
     return text;
   }
-  const msgContent = envelope?.choices?.[0]?.message?.content;
-  let text = '';
+  const msg = envelope?.choices?.[0]?.message;
+  const msgContent = msg?.content;
+  const hasReasoning = Boolean(
+    (typeof msg?.reasoning_content === 'string' && msg.reasoning_content.trim())
+    || (typeof msg?.reasoning === 'string' && msg.reasoning.trim()),
+  );
+  let rawText = '';
   if (typeof msgContent === 'string') {
-    text = msgContent.trim();
+    rawText = msgContent.trim();
   } else if (Array.isArray(msgContent)) {
-    text = msgContent.map(part => (typeof part === 'string' ? part : String(part?.text || ''))).join('').trim();
+    rawText = msgContent.map(part => (typeof part === 'string' ? part : String(part?.text || ''))).join('').trim();
   } else if (allowEmptyText && Array.isArray(envelope?.choices) && envelope.choices.length > 0) {
-    text = '';
+    rawText = '';
+  } else if (hasReasoning) {
+    throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
   } else {
     throw new Error('接口响应缺少 choices[0].message.content');
   }
+  const { text, sawThink } = wdKaiStripThinkTagsDetailed(rawText);
   if (!text && !allowEmptyText) {
+    if (hasReasoning || sawThink) {
+      throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
+    }
     throw new Error('接口响应缺少 choices[0].message.content');
   }
   return text;
+}
+
+function wdKaiExtractSseChatContent(rawText, protocol = 'openai', { allowEmptyText = false, apiKey = '' } = {}) {
+  const lines = String(rawText ?? '').split(/\r?\n/u);
+  const parts = [];
+  let sawData = false;
+  let sawDone = false;
+  let sawMalformedJson = false;
+  let sawReasoning = false;
+  let currentEvent = '';
+  for (const line of lines) {
+    const trimmedLine = line.trim();
+    if (!trimmedLine) {
+      currentEvent = '';
+      continue;
+    }
+    const evMatch = /^event:\s*(.*)$/iu.exec(trimmedLine);
+    if (evMatch) {
+      currentEvent = evMatch[1].trim().toLowerCase();
+      continue;
+    }
+    const m = /^data:\s*(.*)$/iu.exec(trimmedLine);
+    if (!m) continue;
+    sawData = true;
+    const payloadStr = m[1].trim();
+    if (!payloadStr) continue;
+    if (payloadStr === '[DONE]') {
+      sawDone = true;
+      continue;
+    }
+    let chunk;
+    try {
+      chunk = JSON.parse(payloadStr);
+    } catch {
+      if (payloadStr.startsWith('{')) sawMalformedJson = true;
+      continue;
+    }
+    if (!chunk || typeof chunk !== 'object') continue;
+    if (currentEvent === 'error' || chunk.error || chunk.type === 'error') {
+      const rawErr = chunk?.error?.message || (typeof chunk?.error === 'string' ? chunk.error : '') || chunk?.message || '服务端返回流式错误';
+      throw new Error(`流式响应中断（${redactAiSecret(String(rawErr), apiKey).slice(0, 120)}）`);
+    }
+    if (protocol === 'anthropic') {
+      if (chunk.type === 'content_block_delta') {
+        if (chunk.delta?.type === 'text_delta' && typeof chunk.delta?.text === 'string') {
+          parts.push(chunk.delta.text);
+        } else if (chunk.delta?.type === 'thinking_delta') {
+          sawReasoning = true;
+        }
+      } else if (chunk.type === 'content_block_start' && chunk.content_block?.type === 'text' && typeof chunk.content_block?.text === 'string' && chunk.content_block.text) {
+        parts.push(chunk.content_block.text);
+      }
+      continue;
+    }
+    const choice = chunk?.choices?.[0];
+    const delta = choice?.delta;
+    const deltaContent = delta?.content;
+    const piece = typeof deltaContent === 'string'
+      ? deltaContent
+      : Array.isArray(deltaContent)
+        ? deltaContent.map(p => (typeof p === 'string' ? p : String(p?.text || ''))).join('')
+        : '';
+    if (piece) {
+      parts.push(piece);
+    } else if ((typeof delta?.reasoning_content === 'string' && delta.reasoning_content) || (typeof delta?.reasoning === 'string' && delta.reasoning)) {
+      sawReasoning = true;
+    } else if (!parts.length && choice?.message?.content) {
+      const msgContent = choice.message.content;
+      const fallbackPiece = typeof msgContent === 'string'
+        ? msgContent
+        : Array.isArray(msgContent) ? msgContent.map(p => (typeof p === 'string' ? p : String(p?.text || ''))).join('') : '';
+      if (fallbackPiece) parts.push(fallbackPiece);
+    }
+  }
+  if (!sawData) return { matched: false, content: '' };
+  if (sawMalformedJson && !sawDone) {
+    throw new Error('流式响应中途截断，返回内容不完整，请重试');
+  }
+  const { text, sawThink } = wdKaiStripThinkTagsDetailed(parts.join('').trim());
+  if (!text && !allowEmptyText) {
+    if (sawReasoning || sawThink) {
+      throw new Error('模型仅返回了思考过程而未输出最终内容，请重试或切换非思考模型');
+    }
+    throw new Error('流式响应未返回有效文本内容');
+  }
+  return { matched: true, content: text };
+}
+
+function wdKaiParseChatResponseText(rawText, protocol = 'openai', { allowEmptyText = false, channel = null, apiKey = '' } = {}) {
+  const trimmed = String(rawText ?? '').replace(/^\uFEFF/u, '').trim();
+  if (trimmed.startsWith('{')) {
+    let envelope;
+    let parsedOk = false;
+    try {
+      envelope = JSON.parse(trimmed);
+      parsedOk = true;
+    } catch { /* fall through to SSE / invalid response */ }
+    if (parsedOk) return wdKaiExtractChatContent(envelope, protocol, { allowEmptyText, apiKey });
+  }
+  if (/^data:/imu.test(trimmed)) {
+    const sse = wdKaiExtractSseChatContent(trimmed, protocol, { allowEmptyText, apiKey });
+    if (sse.matched) return sse.content;
+  }
+  const err = new Error('接口响应体不是合法 JSON（请检查 Base URL 是否指向兼容对话端点）');
+  err.wdCategory = 'invalid_response';
+  err.wdChannel = channel;
+  throw err;
 }
 
 export async function invokeAiChat({
@@ -785,16 +946,20 @@ export async function invokeAiChat({
   gmRequest,
   fetchFn,
   signal,
-  timeoutMs = 45000,
+  timeoutMs = WD_AI_CHAT_TIMEOUT_MS,
   allowEmptyText = false,
   action = 'chat',
+  stream = undefined,
 } = {}) {
   const protocol = resolveAiProtocol(settings);
   const model = String(settings?.model || '').trim();
   if (!model) throw new Error('未填写模型名');
   const endpoint = buildChatEndpointUrl(settings?.baseUrl, protocol, model);
   const headers = buildAiAuthHeaders(settings, protocol, { includeContentType: true });
-  const payload = JSON.stringify(wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature, maxTokens }));
+  const shouldStream = typeof stream === 'boolean'
+    ? stream
+    : (action === 'chat' && (protocol === 'openai' || protocol === 'anthropic'));
+  const payload = JSON.stringify(wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature, maxTokens, stream: shouldStream }));
   const res = await sendAiHttpRequest({
     transport: settings?.transport || 'auto',
     gmRequest,
@@ -821,16 +986,11 @@ export async function invokeAiChat({
     err.wdChannel = res.channel;
     throw err;
   }
-  let envelope;
-  try {
-    envelope = JSON.parse(res.text);
-  } catch {
-    const err = new Error('接口响应体不是合法 JSON（请检查 Base URL 是否指向兼容对话端点）');
-    err.wdCategory = 'invalid_response';
-    err.wdChannel = res.channel;
-    throw err;
-  }
-  const content = wdKaiExtractChatContent(envelope, protocol, { allowEmptyText });
+  const content = wdKaiParseChatResponseText(res.text, protocol, {
+    allowEmptyText,
+    channel: res.channel,
+    apiKey: settings?.apiKey || '',
+  });
   return { content, channel: res.channel, protocol, endpoint, status: res.status };
 }
 
@@ -1214,8 +1374,7 @@ export async function testAiConnection(settings = {}, options = {}) {
       };
     }
     try {
-      const envelope = JSON.parse(res.text);
-      wdKaiExtractChatContent(envelope, protocol, { allowEmptyText: true });
+      wdKaiParseChatResponseText(res.text, protocol, { allowEmptyText: true, channel: res.channel, apiKey });
     } catch (parseErr) {
       return {
         ok: false,
@@ -1341,7 +1500,7 @@ export function buildCourseAggregationPrompt(courseTitle, sectionTrees) {
 }
 
 export function parseStrictJsonContent(rawContent) {
-  const text = String(rawContent ?? '').replace(/^\uFEFF/u, '').trim();
+  const text = wdKaiStripThinkTags(String(rawContent ?? '').replace(/^\uFEFF/u, '').trim());
   if (!text) throw new Error('模型返回内容为空');
   const candidates = [];
   const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/iu.exec(text);
@@ -1585,7 +1744,7 @@ export function splitSegmentsIntoChunks(segments, maxChars = 12000) {
   return chunks;
 }
 
-async function wdKaiCallChatJson({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = 45000 }) {
+async function wdKaiCallChatJson({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = WD_AI_CHAT_TIMEOUT_MS }) {
   const { content, channel } = await invokeAiChat({
     settings,
     messages,
@@ -1632,7 +1791,7 @@ export async function summarizeCourseWithAi(courseData, settings, options = {}) 
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const signal = options.signal;
   const maxSectionChars = Number.isFinite(options.maxSectionChars) ? options.maxSectionChars : 12000;
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 45000;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : WD_AI_CHAT_TIMEOUT_MS;
 
   const allSections = Array.isArray(courseData?.sections) ? courseData.sections : [];
   const selected = scope === 'section'
@@ -1712,20 +1871,19 @@ export async function summarizeCourseWithAi(courseData, settings, options = {}) 
   let aiSuccessCount = 0;
   let lastChannel = null;
   let firstError = '';
+  const makeAbortedGuide = () => ({
+    ...buildZeroAiGuide(courseData, { scope, sectionId: targetSectionId, fallbackReason: '已取消 AI 分析，当前展示零 AI 导览。' }),
+    usedAi: false,
+    fallback: true,
+    aborted: true,
+    noSubtitle: false,
+    skippedNoSubtitleSections,
+    failedSections,
+    channel: lastChannel,
+  });
 
   for (let i = 0; i < targetSections.length; i += 1) {
-    if (signal?.aborted) {
-      return {
-        ...buildZeroAiGuide(courseData, { scope, fallbackReason: '已取消 AI 分析，当前展示零 AI 导览。' }),
-        usedAi: false,
-        fallback: true,
-        aborted: true,
-        noSubtitle: false,
-        skippedNoSubtitleSections,
-        failedSections,
-        channel: lastChannel,
-      };
-    }
+    if (signal?.aborted) return makeAbortedGuide();
     const sec = targetSections[i];
     const rawSegments = Array.isArray(sec.segments) && sec.segments.length
       ? sec.segments
@@ -1772,11 +1930,14 @@ export async function summarizeCourseWithAi(courseData, settings, options = {}) 
           similarityThreshold: options.similarityThreshold,
         }));
       } catch (err) {
+        if (err?.wdAborted || signal?.aborted) return makeAbortedGuide();
         sectionError = err?.message || String(err);
         if (!firstError) firstError = sectionError;
         break;
       }
     }
+
+    if (signal?.aborted) return makeAbortedGuide();
 
     if (chunkPayloads.length > 0 && (!sectionError || chunkPayloads.length >= 1)) {
       let finalPayload = chunkPayloads[0];
@@ -1784,7 +1945,8 @@ export async function summarizeCourseWithAi(courseData, settings, options = {}) 
       if (chunks.length > 1) {
         const mergedFallback = wdKaiMergeChunkFallback(chunkPayloads);
         chunkSummaries = mergedFallback.chunkSummaries;
-        if (!sectionError && chunkPayloads.length > 1 && !signal?.aborted) {
+        if (!sectionError && chunkPayloads.length > 1) {
+          if (signal?.aborted) return makeAbortedGuide();
           try {
             onProgress({ done: i, total: targetSections.length, stage: 'section-aggregate', title: `正在收敛课节《${sec.title}》分段要点…` });
             const aggPrompt = buildSectionChunkAggregationPrompt(courseData.title, secWithSegs, chunkPayloads);
@@ -1806,6 +1968,7 @@ export async function summarizeCourseWithAi(courseData, settings, options = {}) 
               similarityThreshold: options.similarityThreshold,
             });
           } catch (aggErr) {
+            if (aggErr?.wdAborted || signal?.aborted) return makeAbortedGuide();
             warnings.push(`长课节「${sec.title}」二次聚合失败（${aggErr?.message || aggErr}），已保留每段一句话摘要与分段要点`);
             finalPayload = mergedFallback;
           }
@@ -1939,9 +2102,11 @@ export async function summarizeCourseWithAi(courseData, settings, options = {}) 
         }
       }
     } catch (err) {
+      if (err?.wdAborted || signal?.aborted) return makeAbortedGuide();
       warnings.push(`整门课聚合总览未完成（${err?.message || err}），已保留各课节一句话摘要与完整要点`);
     }
   }
+  if (signal?.aborted) return makeAbortedGuide();
 
   const tree = {
     mode: failedSections.length ? 'ai-partial' : 'ai',

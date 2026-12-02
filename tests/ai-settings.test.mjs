@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import {
   WD_AI_PROVIDERS,
+  WD_AI_CHAT_TIMEOUT_MS,
   getAiProviderPreset,
   resolveAiProtocol,
   buildModelsUrl,
@@ -10,10 +11,13 @@ import {
   redactAiSecret,
   loadAiSettings,
   saveAiSettings,
+  sendAiHttpRequest,
   fetchAiModels,
   invokeAiChat,
   testAiConnection,
+  summarizeCourseWithAi,
   createKnowledgeService,
+  parseStrictJsonContent,
 } from '../src/knowledge-ai.js';
 import { askSectionQuestion, generateSectionQuiz } from '../src/knowledge-tutor.js';
 import { createPanel } from '../src/panel.js';
@@ -748,4 +752,292 @@ test('模型列表在配置变化后清空，迟到响应不能覆盖新配置',
     assert.equal(root.querySelector('[data-ai-model-dropdown]').hidden, true);
     assert.doesNotMatch(root.querySelector('[data-ai-model-list]').textContent, /old-model/u);
   } finally { h.close(); }
+});
+
+test('长对话请求默认走 180s + SSE 流式，过滤思考片段，超时后不再重复回退 fetch', async () => {
+  assert.equal(WD_AI_CHAT_TIMEOUT_MS, 180000);
+
+  // 1. OpenAI-compatible SSE stream with reasoning_content + <think> + JSON chunks
+  let capturedGmOpts = null;
+  const openaiSse = [
+    'data: {"choices":[{"delta":{"reasoning_content":"先思考一下结构..."}}]}',
+    '',
+    'data: {"choices":[{"delta":{"content":"<think>内部草稿 {不要解析}</think>{\\"summary\\":\\"算力网络"}}]}',
+    '',
+    'data: {"choices":[{"delta":{"content":"迈向算网智一体化。\\"}"}}]}',
+    '',
+    'data: [DONE]',
+    '',
+  ].join('\n');
+  const openaiRes = await invokeAiChat({
+    settings: {
+      provider: 'custom',
+      baseUrl: 'https://relay.example.com/v1',
+      model: 'demo-flash',
+      apiKey: 'sk-test-stream',
+      transport: 'gm',
+    },
+    messages: [{ role: 'user', content: '总结本节' }],
+    gmRequest: opts => {
+      capturedGmOpts = opts;
+      opts.onload({ status: 200, responseText: openaiSse });
+    },
+  });
+  assert.equal(capturedGmOpts.timeout, 180000, '默认对话超时应放宽至 180s');
+  assert.equal(JSON.parse(capturedGmOpts.data).stream, true, 'OpenAI 协议长对话应默认启用 stream: true');
+  assert.deepEqual(parseStrictJsonContent(openaiRes.content), { summary: '算力网络迈向算网智一体化。' });
+
+  // 2. Anthropic SSE stream skips thinking_delta and stitches text_delta
+  let anthropicReq = null;
+  const anthropicSse = [
+    'event: content_block_delta',
+    'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"草稿..."}}',
+    'event: content_block_delta',
+    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\\"ok\\":"}}',
+    'event: content_block_delta',
+    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"true}"}}',
+    'data: [DONE]',
+  ].join('\n');
+  const anthropicRes = await invokeAiChat({
+    settings: {
+      provider: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      model: 'claude-sonnet-4-20250514',
+      apiKey: 'sk-ant-test',
+      transport: 'gm',
+    },
+    messages: [{ role: 'user', content: 'hi' }],
+    gmRequest: opts => {
+      anthropicReq = JSON.parse(opts.data);
+      opts.onload({ status: 200, responseText: anthropicSse });
+    },
+  });
+  assert.equal(anthropicReq.stream, true);
+  assert.deepEqual(parseStrictJsonContent(anthropicRes.content), { ok: true });
+
+  // 3. Reasoning-only stream without final content returns clear message
+  await assert.rejects(
+    invokeAiChat({
+      settings: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner', apiKey: 'sk-r', transport: 'gm' },
+      messages: [{ role: 'user', content: 'hi' }],
+      gmRequest: opts => opts.onload({
+        status: 200,
+        responseText: 'data: {"choices":[{"delta":{"reasoning_content":"一直思考没有正文"}}]}\n\ndata: [DONE]\n',
+      }),
+    }),
+    /思考过程/u,
+  );
+
+  // 4. GM timeout must NOT trigger a second fetch wait in auto transport
+  let fetchCalledOnTimeout = 0;
+  await assert.rejects(
+    sendAiHttpRequest({
+      transport: 'auto',
+      url: 'https://relay.example.com/v1/chat/completions',
+      method: 'POST',
+      body: '{}',
+      timeoutMs: 180000,
+      gmRequest: opts => opts.ontimeout(),
+      fetchFn: async () => {
+        fetchCalledOnTimeout += 1;
+        return { status: 200, text: async () => '{}' };
+      },
+    }),
+    /请求超时（>180s）/u,
+  );
+  assert.equal(fetchCalledOnTimeout, 0, 'GM 超时后不应回退 fetch 再白等一轮');
+
+  // 5. Non-timeout GM error still falls back to fetch in auto transport
+  let fetchCalledOnNetworkErr = 0;
+  const fallbackRes = await sendAiHttpRequest({
+    transport: 'auto',
+    url: 'https://api.deepseek.com/v1/chat/completions',
+    method: 'POST',
+    body: '{}',
+    gmRequest: opts => opts.onerror({ error: 'network' }),
+    fetchFn: async () => {
+      fetchCalledOnNetworkErr += 1;
+      return { status: 200, text: async () => '{"ok":true}' };
+    },
+  });
+  assert.equal(fetchCalledOnNetworkErr, 1);
+  assert.equal(fallbackRes.channel, 'fetch');
+});
+
+test('SSE 报错先脱敏再截断、思考块全边界处理、HTTP 200 错误包与中途取消闭环', async () => {
+  // 1. Custom non-sk API key spanning the 120-char slice boundary MUST be redacted before slicing
+  const boundaryKey = 'MY_CUSTOM_GATEWAY_TOKEN_9876543210';
+  const paddedErr = `${'x'.repeat(110)} key=${boundaryKey} trailing`;
+  await assert.rejects(
+    invokeAiChat({
+      settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo-model', apiKey: boundaryKey, transport: 'gm' },
+      messages: [{ role: 'user', content: 'hi' }],
+      gmRequest: opts => opts.onload({
+        status: 200,
+        responseText: `event: error\ndata: ${JSON.stringify({ message: paddedErr })}\n\n`,
+      }),
+    }),
+    err => {
+      assert.match(err.message, /流式响应中断/u);
+      assert.ok(!err.message.includes('MY_'), '截断边界上的自定义密钥不得泄露任何前缀');
+      assert.ok(err.message.includes('[已脱敏]'), '应包含脱敏占位符');
+      return true;
+    },
+  );
+
+  // 2. Pure <think>...</think>, missing <think> open tag, and unclosed <think> truncation
+  await assert.rejects(
+    invokeAiChat({
+      settings: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-r1', apiKey: 'sk-test', transport: 'gm' },
+      messages: [{ role: 'user', content: 'hi' }],
+      gmRequest: opts => opts.onload({
+        status: 200,
+        responseText: 'data: {"choices":[{"delta":{"content":"<think>只有思考没有正文</think>"}}]}\n\ndata: [DONE]\n',
+      }),
+    }),
+    /思考过程/u,
+  );
+  const prefillRes = await invokeAiChat({
+    settings: { provider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3:8b', apiKey: '', transport: 'gm' },
+    messages: [{ role: 'user', content: 'hi' }],
+    gmRequest: opts => opts.onload({
+      status: 200,
+      responseText: 'data: {"choices":[{"delta":{"content":"草稿 {忽略此花括号}</think>{\\"summary\\":\\"结论\\"}"}}]}\n\ndata: [DONE]\n',
+    }),
+  });
+  assert.deepEqual(parseStrictJsonContent(prefillRes.content), { summary: '结论' });
+
+  await assert.rejects(
+    invokeAiChat({
+      settings: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-r1', apiKey: 'sk-test', transport: 'gm' },
+      messages: [{ role: 'user', content: 'hi' }],
+      gmRequest: opts => opts.onload({
+        status: 200,
+        responseText: 'data: {"choices":[{"delta":{"content":"<think>被 max_tokens 截断的草稿"}}]}\n\ndata: [DONE]\n',
+      }),
+    }),
+    /思考过程/u,
+  );
+
+  // 3. HTTP 200 JSON error envelope + Anthropic thinking-only + truncated SSE without [DONE]
+  await assert.rejects(
+    invokeAiChat({
+      settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo', apiKey: 'sk-secret-200', transport: 'gm' },
+      messages: [{ role: 'user', content: 'hi' }],
+      gmRequest: opts => opts.onload({
+        status: 200,
+        responseText: JSON.stringify({ error: { message: 'upstream overloaded sk-secret-200' } }),
+      }),
+    }),
+    err => /upstream overloaded/u.test(err.message) && !err.message.includes('sk-secret-200'),
+  );
+  await assert.rejects(
+    invokeAiChat({
+      settings: { provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514', apiKey: 'sk-ant', transport: 'gm' },
+      messages: [{ role: 'user', content: 'hi' }],
+      gmRequest: opts => opts.onload({
+        status: 200,
+        responseText: JSON.stringify({ content: [{ type: 'thinking', thinking: '思考中' }] }),
+      }),
+    }),
+    /思考过程/u,
+  );
+  await assert.rejects(
+    invokeAiChat({
+      settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo', apiKey: 'sk-test', transport: 'gm' },
+      messages: [{ role: 'user', content: 'hi' }],
+      gmRequest: opts => opts.onload({
+        status: 200,
+        responseText: 'data: {"choices":[{"delta":{"content":"半截"}}]}\ndata: {"choices":[{"delta":{"content":"断流\n',
+      }),
+    }),
+    /中途截断/u,
+  );
+
+  // 4. testAiConnection reuses SSE/BOM response parser
+  const testConnRes = await testAiConnection(
+    { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo', apiKey: 'sk-ok', transport: 'gm' },
+    { gmRequest: opts => opts.onload({ status: 200, responseText: '\uFEFFdata: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n' }) },
+  );
+  assert.equal(testConnRes.ok, true);
+
+  // 5. Fallback fetch abort/timeout must NOT be masked by prior GM error
+  const fallbackAbort = new AbortController();
+  await assert.rejects(
+    sendAiHttpRequest({
+      transport: 'auto',
+      url: 'https://relay.example.com/v1/chat/completions',
+      method: 'POST',
+      body: '{}',
+      signal: fallbackAbort.signal,
+      gmRequest: opts => opts.onerror({ error: 'gm-failed' }),
+      fetchFn: async (_u, { signal }) => new Promise((_res, rej) => {
+        signal.addEventListener('abort', () => rej(new Error('Aborted')));
+        fallbackAbort.abort();
+      }),
+    }),
+    err => err.wdAborted === true && /已取消/u.test(err.message),
+  );
+
+  // 6. Mid-flight abort in summarizeCourseWithAi, askSectionQuestion, generateSectionQuiz propagates aborted: true
+  const abortGuide = new AbortController();
+  const sampleSection = {
+    sectionId: 'sec-1',
+    sectionIndex: 1,
+    title: '第一节',
+    hasSubtitle: true,
+    segments: [{ segId: 'S01', index: 1, startSec: 0, endSec: 20, timestamp: '00:00', text: '算力网络需要实现云边端智能协同。' }],
+  };
+  const abortedGuideRes = await summarizeCourseWithAi(
+    { courseId: 'c-abort', title: '测试课', activeSectionId: 'sec-1', sections: [sampleSection] },
+    { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo', apiKey: 'sk-test', transport: 'gm' },
+    {
+      scope: 'section',
+      sectionId: 'sec-1',
+      signal: abortGuide.signal,
+      gmRequest: opts => {
+        setTimeout(() => abortGuide.abort(), 5);
+        return { abort: () => opts.onabort?.() };
+      },
+    },
+  );
+  assert.equal(abortedGuideRes.aborted, true, '导览中途取消必须返回 aborted: true 避免覆盖历史归档');
+
+  const win = new JSDOM('', { url: 'https://wangda.chinamobile.com/#/study/course/detail/c-abort/6' }).window;
+  try {
+    const abortQa = new AbortController();
+    const qaRes = await askSectionQuestion({
+      win,
+      courseTitle: '测试课',
+      courseId: 'c-abort',
+      section: sampleSection,
+      question: '核心是什么？',
+      settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo', apiKey: 'sk-test', transport: 'gm' },
+      signal: abortQa.signal,
+      gmRequest: opts => {
+        setTimeout(() => abortQa.abort(), 5);
+        return { abort: () => opts.onabort?.() };
+      },
+    });
+    assert.equal(qaRes.ok, false);
+    assert.equal(qaRes.aborted, true, '问答中途取消必须返回 aborted: true 避免弹持久红错 Toast');
+
+    const abortQuiz = new AbortController();
+    const quizRes = await generateSectionQuiz({
+      win,
+      courseTitle: '测试课',
+      courseId: 'c-abort',
+      section: sampleSection,
+      settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo', apiKey: 'sk-test', transport: 'gm' },
+      signal: abortQuiz.signal,
+      gmRequest: opts => {
+        setTimeout(() => abortQuiz.abort(), 5);
+        return { abort: () => opts.onabort?.() };
+      },
+    });
+    assert.equal(quizRes.ok, false);
+    assert.equal(quizRes.aborted, true, '出题中途取消必须返回 aborted: true 避免弹持久红错 Toast');
+  } finally {
+    win.close();
+  }
 });
