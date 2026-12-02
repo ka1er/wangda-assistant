@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="388" viewBox="0 0 1200 388"
+     role="img" aria-labelledby="title desc">
+  <title id="title">网大课程 AI 学习助手工作流</title>
+  <desc id="desc">四步学习闭环与双底层支撑：从课程字幕提取分段、零 AI 或多模型 SSE 流式生成讲义导图、强引用查表核验问答，到出题自测与离线归档，底层由油猴隔离存储与前台手动专题顺播清单支撑。</desc>
+
+  <defs>
+    <clipPath id="wf-clip">
+      <rect x="1" y="1" width="1198" height="386" rx="22"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer warm editorial paper sheet fill -->
+  <rect x="1" y="1" width="1198" height="386" rx="22" fill="#FAF8F4"/>
+
+  <!-- Top subtle rail (clipped) -->
+  <g clip-path="url(#wf-clip)">
+    <rect x="0" y="0" width="1200" height="4" fill="#EAE5DB"/>
+    <rect x="0" y="0" width="1200" height="4" fill="#1E3A5F" opacity="0.22"/>
+  </g>
+
+  <!-- Header -->
+  <g id="workflow-header">
+    <rect x="36" y="34" width="4" height="26" rx="2" fill="#1E3A5F"/>
+    <text x="50" y="55"
+          font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+          font-size="24" font-weight="700" fill="#1C1B19">从课程字幕到离线讲义库的四步闭环</text>
+    <text x="1164" y="54" text-anchor="end"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="16" fill="#5D574E">纯本地运行 · 不经自建中转 · 原字幕逐段可追溯</text>
+    <line x1="36" y1="78" x2="1164" y2="78" stroke="#E3DDD2" stroke-width="1.5"/>
+  </g>
+
+  <!-- 4-Stage Pipeline -->
+  <g id="pipeline-stages">
+    <!-- Stage 1 -->
+    <g id="stage-1">
+      <rect x="36" y="98" width="256" height="188" rx="12" fill="#F2EFE8" stroke="#E3DDD2" stroke-width="1.2"/>
+      <rect x="52" y="114" width="128" height="28" rx="6" fill="#EAE5DB"/>
+      <text x="116" y="134" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="600" fill="#1E3A5F">01 · 字幕抓取</text>
+
+      <text x="52" y="174"
+            font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+            font-size="22" font-weight="700" fill="#1C1B19">提取并稳定编号</text>
+
+      <text x="52" y="205"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#4A453E">清洗口语冗余并分句</text>
+      <text x="52" y="232"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#4A453E">分配 [S01] 唯一索引</text>
+
+      <rect x="52" y="246" width="224" height="28" rx="6" fill="#FAF8F4" stroke="#E3DDD2" stroke-width="1"/>
+      <text x="164" y="266" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" fill="#5D574E">无字幕自动灰显提示</text>
+    </g>
+
+    <!-- Arrow 1 -> 2 -->
+    <g id="arrow-1-2">
+      <line x1="296" y1="192" x2="318" y2="192" stroke="#1E3A5F" stroke-width="2"/>
+      <polygon points="316,186 325,192 316,198" fill="#1E3A5F"/>
+    </g>
+
+    <!-- Stage 2 -->
+    <g id="stage-2">
+      <rect x="327" y="98" width="256" height="188" rx="12" fill="#F2EFE8" stroke="#E3DDD2" stroke-width="1.2"/>
+      <rect x="343" y="114" width="150" height="28" rx="6" fill="#EAE5DB"/>
+      <text x="418" y="134" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="600" fill="#1E3A5F">02 · 0 Token / AI</text>
+
+      <text x="343" y="174"
+            font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+            font-size="22" font-weight="700" fill="#1C1B19">讲义手稿与导图</text>
+
+      <text x="343" y="205"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#4A453E">本地零 AI 速览与导图</text>
+      <text x="343" y="232"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#4A453E">SSE 流式精读防超时</text>
+
+      <rect x="343" y="246" width="224" height="28" rx="6" fill="#E8EEF5"/>
+      <text x="455" y="266" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="500" fill="#1E3A5F">预置 11 类模型接口</text>
+    </g>
+
+    <!-- Arrow 2 -> 3 -->
+    <g id="arrow-2-3">
+      <line x1="587" y1="192" x2="609" y2="192" stroke="#1E3A5F" stroke-width="2"/>
+      <polygon points="607,186 616,192 607,198" fill="#1E3A5F"/>
+    </g>
+
+    <!-- Stage 3 (Key Mechanism Highlight) -->
+    <g id="stage-3">
+      <rect x="618" y="98" width="256" height="188" rx="12" fill="#FFFDF7" stroke="#1E3A5F" stroke-width="1.8"/>
+      <rect x="634" y="114" width="140" height="28" rx="6" fill="#1E3A5F"/>
+      <text x="704" y="134" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="600" fill="#FAF8F4">03 · 强引用核验</text>
+
+      <text x="634" y="174"
+            font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+            font-size="22" font-weight="700" fill="#1C1B19">原字幕查表问答</text>
+
+      <text x="634" y="205"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#1C1B19">逐条核对 [Sxx] 原文</text>
+      <text x="634" y="232"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#1C1B19">原地标黄再自主跳播</text>
+
+      <rect x="634" y="246" width="224" height="28" rx="6" fill="#E6F2EC"/>
+      <text x="746" y="266" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="600" fill="#246340">✓ 已核验 / 虚线标疑</text>
+    </g>
+
+    <!-- Arrow 3 -> 4 -->
+    <g id="arrow-3-4">
+      <line x1="878" y1="192" x2="900" y2="192" stroke="#1E3A5F" stroke-width="2"/>
+      <polygon points="898,186 907,192 898,198" fill="#1E3A5F"/>
+    </g>
+
+    <!-- Stage 4 -->
+    <g id="stage-4">
+      <rect x="909" y="98" width="255" height="188" rx="12" fill="#F2EFE8" stroke="#E3DDD2" stroke-width="1.2"/>
+      <rect x="925" y="114" width="140" height="28" rx="6" fill="#EAE5DB"/>
+      <text x="995" y="134" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="600" fill="#1E3A5F">04 · 自测与归档</text>
+
+      <text x="925" y="174"
+            font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+            font-size="22" font-weight="700" fill="#1C1B19">巩固并沉淀题库</text>
+
+      <text x="925" y="205"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#4A453E">按节出题与错题深挖</text>
+      <text x="925" y="232"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#4A453E">每课静默归档离线看</text>
+
+      <rect x="925" y="246" width="223" height="28" rx="6" fill="#FAF8F4" stroke="#E3DDD2" stroke-width="1"/>
+      <text x="1036" y="266" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" fill="#5D574E">支持导出 .md 讲义</text>
+    </g>
+  </g>
+
+  <!-- Bottom foundation layer: Storage + Optional Foreground Queue -->
+  <g id="foundation-layer">
+    <!-- Left pillar: Layered storage -->
+    <rect x="36" y="306" width="547" height="54" rx="10" fill="#F2EFE8" stroke="#E3DDD2" stroke-width="1.2"/>
+    <rect x="36" y="316" width="4" height="34" rx="2" fill="#1E3A5F"/>
+    <text x="54" y="340"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="18" font-weight="600" fill="#1C1B19">分层隐私存储</text>
+    <line x1="176" y1="322" x2="176" y2="344" stroke="#C9BFB0" stroke-width="1.2"/>
+    <text x="190" y="340"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="18" fill="#4A453E">GM 隔离保存 Key · IndexedDB 按课分片</text>
+
+    <!-- Right pillar: Optional foreground queue -->
+    <rect x="618" y="306" width="546" height="54" rx="10" fill="#F2EFE8" stroke="#E3DDD2" stroke-width="1.2"/>
+    <rect x="618" y="316" width="4" height="34" rx="2" fill="#246340"/>
+    <text x="636" y="340"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="18" font-weight="600" fill="#1C1B19">专题顺播清单</text>
+    <line x1="758" y1="322" x2="758" y2="344" stroke="#C9BFB0" stroke-width="1.2"/>
+    <text x="772" y="340"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="18" fill="#4A453E">前台手动启停，遇考测或异常即暂停</text>
+  </g>
+
+  <!-- Crisp outer border rendered cleanly over clipped top rail -->
+  <rect x="1" y="1" width="1198" height="386" rx="22" fill="none" stroke="#C9BFB0" stroke-width="2"/>
+</svg>

@@ -1,0 +1,225 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="400" viewBox="0 0 1200 400"
+     role="img" aria-labelledby="title desc">
+  <title id="title">网大课程 AI 学习助手</title>
+  <desc id="desc">面向中移网大课程的桌面端讲义手稿学习台：将课程视频字幕流转为带时间锚点与原字幕核验的强引用问答及知识点自测。</desc>
+
+  <defs>
+    <clipPath id="canvas-clip">
+      <rect x="1" y="1" width="1198" height="398" rx="22"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer warm editorial paper sheet fill -->
+  <rect x="1" y="1" width="1198" height="398" rx="22" fill="#FAF8F4"/>
+
+  <!-- Top signature indigo reading progress rail (clipped to sheet) -->
+  <g clip-path="url(#canvas-clip)">
+    <rect x="0" y="0" width="1200" height="5" fill="#EAE5DB"/>
+    <rect x="0" y="0" width="760" height="5" fill="#1E3A5F"/>
+  </g>
+
+  <!-- Left column: project identity & value -->
+  <g id="hero-identity">
+    <rect x="40" y="42" width="4" height="22" rx="2" fill="#1E3A5F"/>
+    <text x="54" y="60"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif"
+          font-size="18" font-weight="600" fill="#1E3A5F">中移网大 · 讲义手稿学习台</text>
+
+    <text x="40" y="124"
+          font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+          font-size="48" font-weight="700" fill="#1C1B19">网大课程</text>
+    <text x="40" y="182"
+          font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+          font-size="48" font-weight="700" fill="#1C1B19">AI 学习助手</text>
+
+    <text x="40" y="232"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif"
+          font-size="20" font-weight="400" fill="#4A453E">把课程字幕转为可核验的双栏讲义：</text>
+    <text x="40" y="264"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif"
+          font-size="20" font-weight="400" fill="#4A453E">强引用溯源、课节自测与离线归档。</text>
+
+    <line x1="40" y1="290" x2="448" y2="290" stroke="#E3DDD2" stroke-width="1.5"/>
+
+    <!-- Three balanced capability cues aligned cleanly to x=40..448 -->
+    <g id="hero-badges">
+      <rect x="40" y="308" width="128" height="32" rx="7" fill="#F2EFE8" stroke="#E3DDD2" stroke-width="1"/>
+      <text x="104" y="330" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="500" fill="#1C1B19">0 Token 提炼</text>
+
+      <rect x="178" y="308" width="140" height="32" rx="7" fill="#E8EEF5" stroke="#B7C8DC" stroke-width="1"/>
+      <text x="248" y="330" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="600" fill="#1E3A5F">[Sxx] 原文核验</text>
+
+      <rect x="328" y="308" width="120" height="32" rx="7" fill="#F2EFE8" stroke="#E3DDD2" stroke-width="1"/>
+      <text x="388" y="330" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="500" fill="#1C1B19">前台顺播清单</text>
+    </g>
+
+    <text x="40" y="372"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="16" fill="#5D574E">Tampermonkey 桌面脚本 · 11 类模型接口 · 本地存储</text>
+  </g>
+
+  <!-- Right column: live linked workbench specimen -->
+  <g id="workbench-specimen">
+    <rect x="476" y="28" width="688" height="344" rx="14" fill="#F2EFE8" stroke="#C9BFB0" stroke-width="1.5"/>
+
+    <!-- Top video subtitle guide progress bar -->
+    <g id="subtitle-guide-bar">
+      <circle cx="510" cy="58" r="12" fill="#1E3A5F"/>
+      <polygon points="507,52 507,64 517,58" fill="#FAF8F4"/>
+
+      <text x="532" y="65"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="20" font-weight="600" fill="#1C1B19">字幕导览轨</text>
+
+      <!-- Indigo progress track with segment anchor dots -->
+      <rect x="654" y="54" width="336" height="8" rx="4" fill="#E3DDD2"/>
+      <rect x="654" y="54" width="196" height="8" rx="4" fill="#1E3A5F"/>
+      <circle cx="722" cy="58" r="4.5" fill="#FAF8F4" stroke="#1E3A5F" stroke-width="2"/>
+      <circle cx="850" cy="58" r="6" fill="#1E3A5F" stroke="#FAF8F4" stroke-width="2.5"/>
+      <circle cx="932" cy="58" r="4.5" fill="#FAF8F4" stroke="#C9BFB0" stroke-width="2"/>
+
+      <text x="1146" y="64" text-anchor="end"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+            font-size="16" font-weight="600" fill="#1E3A5F">03:18 / 08:40</text>
+    </g>
+
+    <line x1="476" y1="86" x2="1164" y2="86" stroke="#E3DDD2" stroke-width="1.5"/>
+
+    <!-- Pane A: Original Subtitle Stream with verified highlight -->
+    <g id="subtitle-stream-pane">
+      <rect x="492" y="100" width="298" height="256" rx="10" fill="#FAF8F4" stroke="#E3DDD2" stroke-width="1.2"/>
+
+      <text x="508" y="129"
+            font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+            font-size="20" font-weight="700" fill="#1C1B19">原字幕流</text>
+      <text x="774" y="128" text-anchor="end"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+            font-size="16" fill="#5D574E">S03–S05</text>
+
+      <line x1="508" y1="141" x2="774" y2="141" stroke="#EAE5DB" stroke-width="1"/>
+
+      <!-- Neighbor [S03] -->
+      <text x="508" y="168"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+            font-size="16" fill="#5D574E">[S03] 02:05</text>
+      <text x="626" y="168"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" fill="#5D574E">引出算网协同背景</text>
+
+      <!-- Active cited & yellow-highlighted [S04] evidence card -->
+      <rect x="502" y="182" width="278" height="114" rx="8" fill="#FFFDF7" stroke="#1E3A5F" stroke-width="1.5"/>
+
+      <rect x="512" y="192" width="122" height="26" rx="5" fill="#1E3A5F"/>
+      <text x="573" y="211" text-anchor="middle"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+            font-size="16" font-weight="600" fill="#FAF8F4">[S04] 03:18</text>
+
+      <text x="768" y="211" text-anchor="end"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="600" fill="#246340">✓ 原文已核验</text>
+
+      <!-- Warm editorial yellow highlight tightly hugging matched phrase -->
+      <rect x="512" y="227" width="208" height="28" rx="4" fill="#F6E7B4"/>
+      <text x="518" y="247"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" font-weight="500" fill="#1C1B19">由编排层统一调度算力</text>
+      <text x="518" y="280"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#4A453E">与网络资源，降低时延。</text>
+
+      <!-- Neighbor [S05] -->
+      <text x="508" y="330"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+            font-size="16" fill="#5D574E">[S05] 04:12</text>
+      <text x="626" y="330"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" fill="#5D574E">举例说明跨域策略</text>
+    </g>
+
+    <!-- Linking citation curve from [S04] evidence to Q&A card -->
+    <g id="citation-link">
+      <circle cx="790" cy="238" r="4" fill="#1E3A5F"/>
+      <path d="M 794 238 C 808 238, 808 172, 822 172" fill="none" stroke="#1E3A5F" stroke-width="2"/>
+      <polygon points="819,167 827,172 819,177" fill="#1E3A5F"/>
+    </g>
+
+    <!-- Pane B Top: Grounded Citation Q&A Card -->
+    <g id="grounded-qa-card">
+      <rect x="828" y="100" width="320" height="138" rx="10" fill="#FAF8F4" stroke="#E3DDD2" stroke-width="1.2"/>
+
+      <text x="844" y="128"
+            font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+            font-size="20" font-weight="700" fill="#1C1B19">强引用问答</text>
+
+      <rect x="1032" y="108" width="102" height="24" rx="5" fill="#E8EEF5"/>
+      <text x="1083" y="126" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="500" fill="#1E3A5F">查表核验</text>
+
+      <text x="844" y="157"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#1C1B19">编排层统筹调度算网资源，</text>
+      <text x="844" y="185"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#1C1B19">从而降低跨区时延。</text>
+
+      <!-- Clickable citation anchor bubble -->
+      <rect x="1014" y="166" width="66" height="25" rx="6" fill="#E8EEF5" stroke="#1E3A5F" stroke-width="1.2"/>
+      <text x="1047" y="184" text-anchor="middle"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+            font-size="16" font-weight="600" fill="#1E3A5F">[S04]</text>
+
+      <!-- Action controls -->
+      <rect x="844" y="200" width="128" height="28" rx="6" fill="#1E3A5F"/>
+      <text x="908" y="220" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="500" fill="#FAF8F4">▶ 跳播并开声</text>
+
+      <rect x="982" y="200" width="110" height="28" rx="6" fill="#F2EFE8" stroke="#C9BFB0" stroke-width="1"/>
+      <text x="1037" y="220" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" fill="#4A453E">展开前后段</text>
+    </g>
+
+    <!-- Connector between Q&A and Quiz -->
+    <line x1="988" y1="238" x2="988" y2="248" stroke="#C9BFB0" stroke-width="1.5" stroke-dasharray="3 2"/>
+
+    <!-- Pane B Bottom: Section Quiz & Deep-Dive Card -->
+    <g id="quiz-card">
+      <rect x="828" y="248" width="320" height="108" rx="10" fill="#FAF8F4" stroke="#E3DDD2" stroke-width="1.2"/>
+
+      <text x="844" y="276"
+            font-family="Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif"
+            font-size="20" font-weight="700" fill="#1C1B19">知识点自测</text>
+
+      <rect x="1032" y="256" width="102" height="24" rx="5" fill="#E6F2EC"/>
+      <text x="1083" y="274" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="600" fill="#246340">掌握 2 / 3</text>
+
+      <text x="844" y="305"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#4A453E">编排层在算网协同中的作用？</text>
+
+      <rect x="844" y="319" width="122" height="27" rx="6" fill="#E6F2EC" stroke="#246340" stroke-width="1"/>
+      <text x="905" y="338" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="500" fill="#246340">✓ 对照 [S04]</text>
+
+      <rect x="978" y="319" width="124" height="27" rx="6" fill="#F8EAE6" stroke="#A83A27" stroke-width="1"/>
+      <text x="1040" y="338" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="16" font-weight="500" fill="#A83A27">错题独立深挖</text>
+    </g>
+  </g>
+
+  <!-- Crisp outer border rendered cleanly over clipped top rail -->
+  <rect x="1" y="1" width="1198" height="398" rx="22" fill="none" stroke="#C9BFB0" stroke-width="2"/>
+</svg>
