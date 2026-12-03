@@ -4,10 +4,13 @@ import { JSDOM } from 'jsdom';
 import {
   WD_AI_PROVIDERS,
   WD_AI_CHAT_TIMEOUT_MS,
+  WD_AI_DEFAULT_CONCURRENCY,
   getAiProviderPreset,
   resolveAiProtocol,
   buildModelsUrl,
   buildChatEndpointUrl,
+  buildSectionPrompt,
+  buildSectionChunkAggregationPrompt,
   redactAiSecret,
   loadAiSettings,
   saveAiSettings,
@@ -1039,5 +1042,425 @@ test('SSE 报错先脱敏再截断、思考块全边界处理、HTTP 200 错误�
     assert.equal(quizRes.aborted, true, '出题中途取消必须返回 aborted: true 避免弹持久红错 Toast');
   } finally {
     win.close();
+  }
+});
+
+test('SSE 提前收尾与流式进度：GM onprogress 见 [DONE]/message_stop 立刻收尾，fetch ReadableStream 增量上报并早停', async () => {
+  // 1. GM OpenAI SSE: onprogress emits reasoning then text then [DONE] WITHOUT ever firing onload (simulating keep-alive hang)
+  const gmProgressEvents = [];
+  let gmAbortedOnDone = false;
+  const gmRes = await invokeAiChat({
+    settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'gemini-4.1-flash', apiKey: 'sk-test', transport: 'gm' },
+    messages: [{ role: 'user', content: 'hi' }],
+    onStreamProgress: info => gmProgressEvents.push(info),
+    gmRequest: opts => {
+      assert.equal(typeof opts.onprogress, 'function', '流式请求必须注册 GM onprogress');
+      const handle = { abort: () => { gmAbortedOnDone = true; opts.onabort?.(); } };
+      queueMicrotask(() => {
+        const chunk1 = 'data: {"choices":[{"delta":{"reasoning_content":"先分析"}}]}\n\n';
+        opts.onprogress({ status: 200, responseText: chunk1 });
+        const chunk2 = `${chunk1}data: {"choices":[{"delta":{"content":"{\\"summary\\":\\"结论清晰\\"}"}}]}\n\ndata: [DONE]\n\n`;
+        opts.onprogress({ status: 200, responseText: chunk2 });
+      });
+      return handle;
+    },
+  });
+  assert.deepEqual(parseStrictJsonContent(gmRes.content), { summary: '结论清晰' });
+  assert.equal(gmAbortedOnDone, true, '收到 data: [DONE] 后应主动 abort 挂起的 Keep-Alive 连接');
+  assert.ok(gmProgressEvents.some(e => e.done === true && e.chars > 0), '应收到完成态流式字数回调');
+
+  // 2. GM Anthropic SSE: message_stop triggers early resolve
+  let antAborted = false;
+  const antRes = await invokeAiChat({
+    settings: { provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514', apiKey: 'sk-ant', transport: 'gm' },
+    messages: [{ role: 'user', content: 'hi' }],
+    gmRequest: opts => {
+      const handle = { abort: () => { antAborted = true; opts.onabort?.(); } };
+      queueMicrotask(() => {
+        const sse = [
+          'event: content_block_delta',
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\\"ok\\":true}"}}',
+          '',
+          'event: message_stop',
+          'data: {"type":"message_stop"}',
+          '',
+        ].join('\n');
+        opts.onprogress({ status: 200, responseText: sse });
+      });
+      return handle;
+    },
+  });
+  assert.deepEqual(parseStrictJsonContent(antRes.content), { ok: true });
+  assert.equal(antAborted, true, 'Anthropic 收到 message_stop 后应提前收尾');
+
+  // 3. fetch ReadableStream: reads chunks incrementally and cancels reader right after [DONE]
+  const encoder = new TextEncoder();
+  const fetchProgress = [];
+  let readerCancelled = false;
+  const chunks = [
+    encoder.encode('data: {"choices":[{"delta":{"content":"{\\"summary\\":"}}]}\n\n'),
+    encoder.encode('data: {"choices":[{"delta":{"content":"\\"流式结果\\"}"}}]}\n\ndata: [DONE]\n\n'),
+    encoder.encode('data: {"choices":[{"delta":{"content":"should-not-read"}}]}\n\n'),
+  ];
+  let chunkIdx = 0;
+  const fakeStreamFetch = async () => ({
+    status: 200,
+    body: {
+      getReader: () => ({
+        read: async () => (chunkIdx < chunks.length ? { value: chunks[chunkIdx++], done: false } : { value: undefined, done: true }),
+        cancel: async () => { readerCancelled = true; },
+        releaseLock: () => {},
+      }),
+    },
+    text: async () => { throw new Error('ReadableStream 可用时不应回退 res.text()'); },
+  });
+  const fetchRes = await invokeAiChat({
+    settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'gemini-4.1-flash', apiKey: 'sk-test', transport: 'fetch' },
+    messages: [{ role: 'user', content: 'hi' }],
+    fetchFn: fakeStreamFetch,
+    onStreamProgress: info => fetchProgress.push(info),
+  });
+  assert.deepEqual(parseStrictJsonContent(fetchRes.content), { summary: '流式结果' });
+  assert.equal(readerCancelled, true, 'fetch 流式收到 [DONE] 后应提前取消 reader');
+  assert.ok(fetchProgress.some(e => e.done === true && e.chars > 0));
+
+  // 4. Split </think> across chunks + Anthropic trailing message_stop without newline + non-SSE / HTTP 500 guard
+  const splitThinkProgress = [];
+  const splitRes = await invokeAiChat({
+    settings: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-r1', apiKey: 'sk-test', transport: 'gm' },
+    messages: [{ role: 'user', content: 'hi' }],
+    onStreamProgress: info => splitThinkProgress.push(info),
+    gmRequest: opts => {
+      const handle = { abort: () => opts.onabort?.() };
+      queueMicrotask(() => {
+        const c1 = 'data: {"choices":[{"delta":{"content":"<think>草稿</"}}]}\n\n';
+        opts.onprogress({ status: 200, responseText: c1 });
+        const c2 = `${c1}data: {"choices":[{"delta":{"content":"think>{\\"summary\\":\\"正文\\"}"}}]}\n\ndata: [DONE]`;
+        opts.onprogress({ status: 200, responseText: c2 });
+      });
+      return handle;
+    },
+  });
+  assert.deepEqual(parseStrictJsonContent(splitRes.content), { summary: '正文' });
+  assert.ok(splitThinkProgress.some(e => e.done === true && e.thinking === false && e.chars > 0), '跨分片 </think> 拆分后应正确切回正文计数');
+
+  // Anthropic message_stop without trailing newline still resolves early
+  let antNoNlAborted = false;
+  const antNoNlRes = await invokeAiChat({
+    settings: { provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514', apiKey: 'sk-ant', transport: 'gm' },
+    messages: [{ role: 'user', content: 'hi' }],
+    gmRequest: opts => {
+      const handle = { abort: () => { antNoNlAborted = true; opts.onabort?.(); } };
+      queueMicrotask(() => {
+        const sse = 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\\"k\\":1}"}}\ndata: {"type":"message_stop"}';
+        opts.onprogress({ status: 200, responseText: sse });
+      });
+      return handle;
+    },
+  });
+  assert.deepEqual(parseStrictJsonContent(antNoNlRes.content), { k: 1 });
+  assert.equal(antNoNlAborted, true, 'Anthropic 无尾换行 message_stop 也应提前收尾');
+
+  // Non-SSE protocol (Gemini) does NOT attach GM onprogress
+  let geminiSawOnProgress = false;
+  const geminiRes = await invokeAiChat({
+    settings: { provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', apiKey: 'sk-gem', transport: 'gm' },
+    messages: [{ role: 'user', content: 'hi' }],
+    onStreamProgress: () => {},
+    gmRequest: opts => {
+      geminiSawOnProgress = typeof opts.onprogress === 'function';
+      opts.onload({ status: 200, responseText: JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }) });
+      return { abort() {} };
+    },
+  });
+  assert.equal(geminiSawOnProgress, false, '非 SSE 协议不应挂载 SSE onprogress 监听器');
+  assert.deepEqual(parseStrictJsonContent(geminiRes.content), { ok: true });
+
+  // HTTP 500 must NOT early-resolve even if body contains [DONE]; HTTP 200 non-SSE JSON resolves via onload
+  let http500Aborted = false;
+  await assert.rejects(
+    invokeAiChat({
+      settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo', apiKey: 'sk-test', transport: 'gm' },
+      messages: [{ role: 'user', content: 'hi' }],
+      gmRequest: opts => {
+        const handle = { abort: () => { http500Aborted = true; } };
+        queueMicrotask(() => {
+          opts.onprogress({ status: 500, responseText: 'data: [DONE]\n' });
+          opts.onload({ status: 500, responseText: '{"error":{"message":"boom"}}' });
+        });
+        return handle;
+      },
+    }),
+    /500|boom/u,
+  );
+  assert.equal(http500Aborted, false, 'HTTP 500 绝不能触发 SSE 提前收尾');
+
+  let plainJsonAborted = false;
+  const plainJsonRes = await invokeAiChat({
+    settings: { provider: 'custom', baseUrl: 'https://relay.example.com/v1', model: 'demo', apiKey: 'sk-test', transport: 'gm' },
+    messages: [{ role: 'user', content: 'hi' }],
+    gmRequest: opts => {
+      const handle = { abort: () => { plainJsonAborted = true; } };
+      queueMicrotask(() => {
+        const jsonBody = JSON.stringify({ choices: [{ message: { content: '{"plain":true}' } }] });
+        opts.onprogress({ status: 200, responseText: jsonBody });
+        opts.onload({ status: 200, responseText: jsonBody });
+      });
+      return handle;
+    },
+  });
+  assert.equal(plainJsonAborted, false, 'HTTP 200 非 SSE 普通 JSON 不得误触发 SSE 提前 abort');
+  assert.deepEqual(parseStrictJsonContent(plainJsonRes.content), { plain: true });
+});
+
+test('AI 导览提速链路：全局共享 3 路并发闸门、取消/降级保序、首包瘦身与字幕复用边界防护', async () => {
+  assert.equal(WD_AI_DEFAULT_CONCURRENCY, 3);
+
+  // 1. Prompt slimming: no redundant quiz field in guide prompt, while keeping complete-sentence & citation rules
+  const secPrompt = buildSectionPrompt('网络运维', { sectionIndex: 1, title: '告警收敛' }, [{ segId: 'S01', text: '告警收敛减少无效工单。' }]);
+  assert.doesNotMatch(secPrompt.system, /"quiz"\s*:/u, '导览首包 Prompt 不再重复要求生成自测题 quiz');
+  assert.match(secPrompt.system, /"summary"/u);
+  assert.match(secPrompt.system, /"keyPoints"/u);
+  assert.match(secPrompt.system, /"outline"/u);
+  assert.match(secPrompt.system, /"glossary"/u);
+  const chunkAggPrompt = buildSectionChunkAggregationPrompt('网络运维', { title: '告警收敛' }, [{ summary: '要点', keyPoints: [], outline: [] }]);
+  assert.doesNotMatch(chunkAggPrompt.system, /"quiz"\s*:/u);
+
+  // 2. Shared concurrency gate across 3 long sections × 2 chunks each: maxInFlight MUST stay <= 3 (no 3x3=9 multiplication) + deterministic reverse completion keeps section order + partial section failure degrades cleanly
+  const makeLongSec = idx => ({
+    sectionId: `s${idx}`,
+    sectionIndex: idx,
+    title: `第${idx}节 专题${idx}`,
+    hasSubtitle: true,
+    segments: [
+      { segId: 'S01', index: 1, startSec: 10, endSec: 30, timestamp: '00:10', text: `第${idx}节第一段核心原理说明。${'甲'.repeat(140)}` },
+      { segId: 'S02', index: 2, startSec: 40, endSec: 60, timestamp: '00:40', text: `第${idx}节第二段实施要点说明。${'乙'.repeat(140)}` },
+    ],
+  });
+  const longCourse = {
+    courseId: 'c-concurrent',
+    title: '长课并发限流测试',
+    activeSectionId: 's1',
+    sections: [makeLongSec(1), makeLongSec(2), makeLongSec(3), makeLongSec(4)],
+  };
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const pendingGates = [];
+  const progressEvents = [];
+  const fakeGateFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const userMsg = body.messages[1].content;
+    inFlight += 1;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    const secMatch = /第 (\d+) 节/u.exec(userMsg);
+    const secNum = secMatch ? Number(secMatch[1]) : 0;
+    await new Promise(resolve => pendingGates.push({ secNum, resolve }));
+    inFlight -= 1;
+    if (secNum === 2) {
+      return { status: 429, text: async () => '{"error":{"message":"rate_limit"}}' };
+    }
+    if (!secNum) {
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ overview: '整门课知识串联完毕。', keyPoints: [], sections: [] }) } }],
+        }),
+      };
+    }
+    return {
+      status: 200,
+      text: async () => JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              summary: `第${secNum}节核心结论已提炼完成。`,
+              keyPoints: [{ text: `第${secNum}节掌握核心原理并完成落地。`, segId: 'S01', quote: '核心原理说明' }],
+              outline: [{ name: `主题${secNum}`, points: [{ text: `落实第${secNum}节关键步骤。`, segId: 'S01', quote: '核心原理说明' }] }],
+              glossary: [],
+            }),
+          },
+        }],
+      }),
+    };
+  };
+  const sumPromise = summarizeCourseWithAi(
+    longCourse,
+    { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-test', transport: 'fetch' },
+    { scope: 'course', maxSectionChars: 180, fetchFn: fakeGateFetch, onProgress: p => progressEvents.push(p) },
+  );
+  // Drain deterministic gates in reverse order (LIFO) until promise settles
+  let doneFlag = false;
+  sumPromise.finally(() => { doneFlag = true; });
+  for (let tick = 0; tick < 200 && !doneFlag; tick += 1) {
+    while (pendingGates.length > 0) {
+      const gate = pendingGates.pop();
+      gate.resolve();
+    }
+    await new Promise(r => setImmediate(r));
+  }
+  const sumRes = await sumPromise;
+  assert.equal(maxInFlight, 3, '多节×多分段并发时全局在飞 LLM 请求数必须严格限制为 3，不得平方放大');
+  assert.deepEqual(sumRes.tree.sections.map(s => s.sectionId), ['s1', 's2', 's3', 's4'], '并发逆序完成时课节输出必须严格保序');
+  assert.equal(sumRes.tree.sections[0].mode, 'ai');
+  assert.equal(sumRes.tree.sections[1].mode, 'zero-ai', '第 2 节 429 应独立降级且不打断其他并发课节');
+  assert.equal(sumRes.tree.sections[2].mode, 'ai');
+  assert.equal(sumRes.tree.sections[3].mode, 'ai');
+  assert.equal(sumRes.failedSections.length, 1);
+  assert.equal(sumRes.failedSections[0].sectionId, 's2');
+  assert.ok(progressEvents.some(p => p.stage === 'section' && p.activeCount >= 2), '进度回调应上报并行活跃课节数');
+  assert.ok(!progressEvents.some(p => p.stage === 'section-aggregate'), '多节并发时课节二次聚合不应发出 section-aggregate 导致进度条回跳');
+
+  // 2b. Mid-flight AbortSignal cleanly aborts both running and gate-queued concurrent chunks
+  const abortPool = new AbortController();
+  const abortedPoolPromise = summarizeCourseWithAi(
+    longCourse,
+    { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-test', transport: 'fetch' },
+    {
+      scope: 'course',
+      maxSectionChars: 180,
+      signal: abortPool.signal,
+      fetchFn: async (_u, { signal }) => new Promise((_res, rej) => {
+        if (signal?.aborted) { rej(new Error('Aborted')); return; }
+        signal?.addEventListener('abort', () => rej(new Error('Aborted')), { once: true });
+      }),
+    },
+  );
+  await new Promise(r => setImmediate(r));
+  abortPool.abort();
+  const abortedPoolRes = await abortedPoolPromise;
+  assert.equal(abortedPoolRes.aborted, true, '并发池排队与运行中取消必须干净返回 aborted: true');
+
+  // 3. Same-course subtitle cache reuse + strict safety boundaries
+  const dom = new JSDOM(`
+    <!doctype html><body>
+      <div class="course-side-title-row"><span class="text-overflow" title="字幕复用测试课">字幕复用测试课</span></div>
+      <div class="chapter-list chapter-all"><ul><li>
+        <div class="list-title">第一章</div>
+        <dl class="focus" id="D1show-sectionssec-r1" data-courseId="c-reuse" data-resourceId="att-r1"><dt><span class="qcontent" title="第1节">1</span></dt></dl>
+        <dl id="D1show-sectionssec-r2" data-courseId="c-reuse" data-resourceId="att-r2"><dt><span class="qcontent" title="第2节无直链">2</span></dt></dl>
+      </li></ul></div>
+      <video></video>
+    </body>
+  `, {
+    url: 'https://wangda.chinamobile.com/#/study/course/detail/c-reuse/6',
+  });
+  try {
+    const win = dom.window;
+    let attachSec2Vtt = false;
+    win.app = {
+      _modules: {
+        'study/course/detail--c-reuse': {
+          store: {
+            models: {
+              course: {
+                data: {
+                  id: 'c-reuse',
+                  name: '字幕复用测试课',
+                  courseChapters: [{
+                    name: '第一章',
+                    courseChapterSections: [
+                      { id: 'sec-r1', name: '第1节', attachmentId: 'att-r1' },
+                      { id: 'sec-r2', name: '第2节无直链', attachmentId: 'att-r2' },
+                    ],
+                  }],
+                },
+              },
+              trackList: {
+                get data() {
+                  return attachSec2Vtt
+                    ? [
+                      { attachmentId: 'att-r1', captionVtt: 'https://wangda.chinamobile.com/sub/sec-r1.vtt' },
+                      { attachmentId: 'att-r2', captionVtt: 'https://wangda.chinamobile.com/sub/sec-r2.vtt' },
+                    ]
+                    : [
+                      { attachmentId: 'att-r1', captionVtt: 'https://wangda.chinamobile.com/sub/sec-r1.vtt' },
+                    ];
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    saveAiSettings(win, { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-reuse', transport: 'fetch' });
+    let vttFetches = 0;
+    let aiCalls = 0;
+    let holdVttOnce = false;
+    let releaseHeldVtt = null;
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('.vtt')) {
+        vttFetches += 1;
+        if (holdVttOnce && u.includes('sec-r2')) {
+          holdVttOnce = false;
+          await new Promise((resolve, reject) => {
+            releaseHeldVtt = resolve;
+            init.signal?.addEventListener?.('abort', () => reject(new Error('Aborted')), { once: true });
+          });
+        }
+        return { status: 200, text: async () => 'WEBVTT\n\n00:00:01.000 --> 00:00:10.000\n云网融合需要统一编排与告警收敛。\n' };
+      }
+      if (!u.includes('api.deepseek.com')) {
+        return { status: 200, text: async () => '{}' };
+      }
+      aiCalls += 1;
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                summary: '云网融合需落地统一编排与告警收敛机制。',
+                keyPoints: [{ text: '云网融合通过统一编排实现告警收敛。', segId: 'S01', quote: '统一编排与告警收敛' }],
+                outline: [{ name: '云网编排', points: [{ text: '统一编排提升运维效率。', segId: 'S01', quote: '统一编排' }] }],
+                glossary: [],
+              }),
+            },
+          }],
+        }),
+      };
+    };
+    const svc = createKnowledgeService({ win, fetchFn: fakeFetch });
+
+    // 3a. Open modal -> analyze section with explicit sectionId reuses subtitles (0 extra VTT fetches)
+    const localRes = await svc.analyze({ scope: 'course', useAi: false, preferCacheOnOpen: true });
+    assert.equal(localRes.usedAi, false);
+    assert.equal(vttFetches, 1);
+
+    const aiRes = await svc.analyze({ scope: 'section', sectionId: 'sec-r1', useAi: true, forceRefresh: false });
+    assert.equal(aiRes.usedAi, true);
+    assert.equal(vttFetches, 1, '打开弹窗刚抓完字幕后紧接着点 AI 解读应复用字幕，不重复拉 VTT');
+    assert.equal(aiCalls, 1);
+
+    // 3b. Calling section AI WITHOUT explicit sectionId must NOT blindly reuse stale activeSectionId
+    await svc.analyze({ scope: 'section', sectionId: null, useAi: true, forceRefresh: false });
+    assert.equal(vttFetches, 2, '未显式传 sectionId 时必须重新读取当前活动课节');
+
+    // 3c. Section previously marked no-subtitle (sec-r2) MUST re-probe when user switches to it and requests AI
+    attachSec2Vtt = true;
+    const sec2Ai = await svc.analyze({ scope: 'section', sectionId: 'sec-r2', useAi: true, forceRefresh: false });
+    assert.equal(sec2Ai.usedAi, true, '之前无字幕的课节在补齐字幕后点击 AI 解读必须重新抓取，不得误判无字幕');
+    assert.ok(vttFetches >= 3);
+
+    // 3d. Aborted collectCourseSubtitles MUST NOT poison 5-minute reuse cache
+    holdVttOnce = true;
+    const beforeAbortVtt = vttFetches;
+    const abortedOpen = svc.analyze({ scope: 'course', useAi: false, preferCacheOnOpen: true });
+    await new Promise(r => setImmediate(r));
+    svc.abort();
+    releaseHeldVtt?.();
+    await abortedOpen;
+    const afterAbortVtt = vttFetches;
+    assert.ok(afterAbortVtt > beforeAbortVtt);
+    // Subsequent course AI analyze MUST re-collect instead of reusing partial aborted data
+    await svc.analyze({ scope: 'course', useAi: true, forceRefresh: false });
+    assert.ok(vttFetches > afterAbortVtt, '中途取消的字幕采集不得写入复用缓存');
+
+    // 3e. Explicit forceRefresh always re-collects subtitles
+    const beforeForce = vttFetches;
+    await svc.analyze({ scope: 'section', sectionId: 'sec-r1', useAi: true, forceRefresh: true });
+    assert.ok(vttFetches > beforeForce, '显式重新生成（forceRefresh）应重新抓取最新字幕');
+  } finally {
+    dom.window.close();
   }
 });

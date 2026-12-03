@@ -272,7 +272,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     '.kg-more-panel button:disabled{background:var(--disabled-bg);color:var(--disabled-text);border:1px solid var(--disabled-border);cursor:not-allowed}',
     '.kg-more-sep{height:1px;background:var(--border);margin:var(--space-2xs) var(--space-xs)}',
     '.kg-estimate{font-size:12px;color:var(--text-2);display:flex;flex-direction:column;gap:var(--space-2xs);line-height:1.5}',
-    '.kg-banner{flex-shrink:0;font-size:12.5px;padding:var(--space-xs) var(--space-xl);background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn);white-space:pre-wrap;line-height:1.5}',
+    '.kg-banner{flex-shrink:0;font-size:12.5px;padding:var(--space-xs) var(--space-xl);background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn);white-space:pre-wrap;line-height:1.5;font-variant-numeric:tabular-nums}',
     '.kg-banner[data-tone=info]{background:var(--surface);border-bottom-color:var(--border);color:var(--text-2)}',
     '.kg-workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 368px;background:var(--bg);color:var(--text)}',
     '.kg-workspace[data-tab="map"]{grid-template-columns:1fr}',
@@ -1650,6 +1650,12 @@ export function createPanel(win, controller, version, knowledge = null) {
       kgModal.progressFill.style.transform = '';
     }
   };
+  const formatProgressBanner = baseText => {
+    if (!baseText) return '';
+    if (!kgStartedAt) return baseText;
+    const secs = Math.floor((Date.now() - kgStartedAt) / 1000);
+    return secs >= 1 ? `${baseText} · 已耗时 ${secs}s` : baseText;
+  };
   const startKgProgress = (baseText = '') => {
     stopKgProgress();
     kgStartedAt = Date.now();
@@ -1664,9 +1670,8 @@ export function createPanel(win, controller, version, knowledge = null) {
     }, 500);
     kgElapsedTimer = win.setInterval(() => {
       if (!kgModal || !kgRunning || !kgStartedAt) return;
-      const secs = Math.floor((Date.now() - kgStartedAt) / 1000);
-      if (secs >= 1 && kgBannerBaseText) {
-        setKgBanner(`${kgBannerBaseText}（已耗时 ${secs}s）`, 'info');
+      if (kgBannerBaseText) {
+        setKgBanner(formatProgressBanner(kgBannerBaseText), 'info');
       }
     }, 1000);
   };
@@ -2060,6 +2065,10 @@ export function createPanel(win, controller, version, knowledge = null) {
     titleEl.className = 'kg-source-callout-title';
     titleEl.dataset.kgSourceCalloutTitle = '';
 
+    const captionedSecs = (Array.isArray(tree?.sections) ? tree.sections : []).filter(s => s && s.hasSubtitle !== false);
+    const focusSec = captionedSecs.find(s => String(s.sectionId) === String(kgFocusSectionId || tree?.activeSectionId || '')) || captionedSecs[0] || null;
+    const preferSectionCallout = Boolean(!isFallback && hasKey && kgLastScope === 'course' && captionedSecs.length > 1 && focusSec);
+
     let descText = '';
     if (isPartial) {
       const detail = failedList.slice(0, 2).map(f => `《${f.title || '课节'}》（${f.reason || '调用失败'}）`).join('、');
@@ -2071,6 +2080,8 @@ export function createPanel(win, controller, version, knowledge = null) {
       descText = rawReason.startsWith('降级原因') ? rawReason : `降级原因：${rawReason}`;
     } else if (!hasKey) {
       descText = '当前尚未配置 API Key，下方内容由本地字幕规则提炼（不消耗 token）；配置后即可使用 AI 解读。';
+    } else if (preferSectionCallout) {
+      descText = `已检测到本地 AI 配置，当前展示为默认本地摘要（0 token）；点「AI 解读本节」可快速解读当前节，或「解读全课」并行分析全部 ${captionedSecs.length} 节。`;
     } else {
       descText = '已检测到本地 AI 配置，当前展示为默认本地摘要（0 token）；点击「立即 AI 解读」即可生成完整讲解。';
     }
@@ -2080,10 +2091,21 @@ export function createPanel(win, controller, version, knowledge = null) {
 
     const actions = element('div', '', callout); actions.className = 'kg-source-callout-actions';
     if (!isFallback && hasKey) {
-      const runAiBtn = element('button', '立即 AI 解读', actions);
-      runAiBtn.type = 'button'; runAiBtn.className = 'kg-mini-btn primary';
-      runAiBtn.dataset.action = 'kg-callout-run-ai';
-      runAiBtn.addEventListener('click', () => runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }));
+      if (preferSectionCallout) {
+        const runSecBtn = element('button', 'AI 解读本节', actions);
+        runSecBtn.type = 'button'; runSecBtn.className = 'kg-mini-btn primary';
+        runSecBtn.dataset.action = 'kg-callout-run-ai';
+        runSecBtn.addEventListener('click', () => runKnowledge({ scope: 'section', sectionId: focusSec.sectionId, useAi: true, forceRefresh: false }));
+        const runCourseBtn = element('button', `解读全课（${captionedSecs.length}节）`, actions);
+        runCourseBtn.type = 'button'; runCourseBtn.className = 'kg-mini-btn ghost';
+        runCourseBtn.dataset.action = 'kg-callout-run-course';
+        runCourseBtn.addEventListener('click', () => runKnowledge({ scope: 'course', sectionId: focusSec.sectionId, useAi: true, forceRefresh: false }));
+      } else {
+        const runAiBtn = element('button', '立即 AI 解读', actions);
+        runAiBtn.type = 'button'; runAiBtn.className = 'kg-mini-btn primary';
+        runAiBtn.dataset.action = 'kg-callout-run-ai';
+        runAiBtn.addEventListener('click', () => runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }));
+      }
       const cfgBtn = element('button', '前往 AI 设置', actions);
       cfgBtn.type = 'button'; cfgBtn.className = 'kg-mini-btn ghost';
       cfgBtn.dataset.action = 'kg-callout-settings';
@@ -3466,18 +3488,32 @@ export function createPanel(win, controller, version, knowledge = null) {
         preferCacheOnOpen,
         onProgress: p => {
           if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
+          const streamSuffix = p.thinking
+            ? '（思考中）'
+            : (p.receivedChars > 0 ? `（已接收 ${p.receivedChars} 字）` : '');
           if (p.stage === 'section') {
-            const msg = `AI 分段分析进度：${p.done + 1}/${p.total} ${p.title || ''}`.trim();
-            setKgBanner(msg, 'info');
-            updateKgProgress(p.total > 0 ? (p.done + 0.5) / p.total : null, msg);
+            let msg = '';
+            let ratio = null;
+            if (p.total > 1) {
+              const activeHint = p.activeCount > 1
+                ? `（${p.activeCount} 节并行）`
+                : (p.title ? ` ${p.title}` : '');
+              msg = `AI 并行解读 ${p.done}/${p.total}${activeHint}${streamSuffix}`.trim();
+              ratio = Math.min(0.88, (p.done + Math.min(0.85, (p.activeCount || 1) * 0.35)) / p.total);
+            } else {
+              msg = `AI 解读本节：${p.title || '当前课节'}${streamSuffix}`.trim();
+              ratio = p.receivedChars > 0 ? Math.min(0.85, 0.2 + p.receivedChars / 1800) : null;
+            }
+            updateKgProgress(ratio, msg);
+            setKgBanner(formatProgressBanner(msg), 'info');
           } else if (p.stage === 'section-aggregate') {
-            const msg = p.title || '正在收敛长课节要点…';
-            setKgBanner(msg, 'info');
-            updateKgProgress(0.84, msg);
+            const msg = `${p.title || '正在收敛长课节要点…'}${streamSuffix}`;
+            updateKgProgress(p.total > 1 ? Math.min(0.88, (p.done + 0.5) / p.total) : 0.84, msg);
+            setKgBanner(formatProgressBanner(msg), 'info');
           } else if (p.stage === 'aggregate') {
-            const msg = p.title || '正在聚合整门课知识地图与总览…';
-            setKgBanner(msg, 'info');
+            const msg = `${p.title || '正在聚合整门课知识地图与总览…'}${streamSuffix}`;
             updateKgProgress(0.92, msg);
+            setKgBanner(formatProgressBanner(msg), 'info');
           }
         },
       });

@@ -6713,6 +6713,7 @@ function tokenizeTextWithCitations(text) {
 
 const WD_AI_CACHE_SCHEMA_VERSION = WD_CACHE_SCHEMA_VERSION;
 const WD_AI_CHAT_TIMEOUT_MS = 180000;
+const WD_AI_DEFAULT_CONCURRENCY = 3;
 
 const WD_AI_STORAGE_KEYS = {
   config: WD_GM_STORAGE_KEYS.config,
@@ -7228,7 +7229,171 @@ function classifyAiNetworkError(err, { transport = 'auto', hadGm = false } = {})
   };
 }
 
-function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, anonymous = true }) {
+function wdKaiExtractSseChunkDelta(chunk, protocol = 'openai', { allowMessageFallback = false } = {}) {
+  if (!chunk || typeof chunk !== 'object') return { text: '', reasoning: false, done: false };
+  if (protocol === 'anthropic') {
+    if (chunk.type === 'message_stop') return { text: '', reasoning: false, done: true };
+    if (chunk.type === 'content_block_delta') {
+      if (chunk.delta?.type === 'text_delta' && typeof chunk.delta?.text === 'string') {
+        return { text: chunk.delta.text, reasoning: false, done: false };
+      }
+      if (chunk.delta?.type === 'thinking_delta') {
+        return { text: '', reasoning: true, done: false };
+      }
+    } else if (chunk.type === 'content_block_start' && chunk.content_block?.type === 'text' && typeof chunk.content_block?.text === 'string' && chunk.content_block.text) {
+      return { text: chunk.content_block.text, reasoning: false, done: false };
+    }
+    return { text: '', reasoning: false, done: false };
+  }
+  const choice = chunk?.choices?.[0];
+  const delta = choice?.delta;
+  const deltaContent = delta?.content;
+  const piece = typeof deltaContent === 'string'
+    ? deltaContent
+    : Array.isArray(deltaContent)
+      ? deltaContent.map(p => (typeof p === 'string' ? p : String(p?.text || ''))).join('')
+      : '';
+  if (piece) return { text: piece, reasoning: false, done: false };
+  if ((typeof delta?.reasoning_content === 'string' && delta.reasoning_content) || (typeof delta?.reasoning === 'string' && delta.reasoning)) {
+    return { text: '', reasoning: true, done: false };
+  }
+  if (allowMessageFallback && choice?.message?.content) {
+    const msgContent = choice.message.content;
+    const fallbackPiece = typeof msgContent === 'string'
+      ? msgContent
+      : Array.isArray(msgContent) ? msgContent.map(p => (typeof p === 'string' ? p : String(p?.text || ''))).join('') : '';
+    if (fallbackPiece) return { text: fallbackPiece, reasoning: false, done: false };
+  }
+  return { text: '', reasoning: false, done: false };
+}
+
+function wdKaiCreateSseProgressTracker(protocol = 'openai', onStreamProgress = null) {
+  let lineBuf = '';
+  let pendingTag = '';
+  let contentChars = 0;
+  let thinking = false;
+  let inThinkTag = false;
+  let done = false;
+  let currentEvent = '';
+  let lastEmitAt = 0;
+  let lastEmittedChars = -1;
+  let lastEmittedThinking = null;
+
+  const emit = (force = false) => {
+    if (typeof onStreamProgress !== 'function') return;
+    const now = Date.now();
+    if (!force && now - lastEmitAt < 200) return;
+    if (!force && contentChars === lastEmittedChars && thinking === lastEmittedThinking) return;
+    lastEmitAt = now;
+    lastEmittedChars = contentChars;
+    lastEmittedThinking = thinking;
+    try {
+      onStreamProgress({ chars: contentChars, thinking, done });
+    } catch { /* ignore listener error */ }
+  };
+
+  const trackTextPiece = piece => {
+    if (!piece) return;
+    let str = pendingTag + String(piece);
+    pendingTag = '';
+    const tailMatch = /<\/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/iu.exec(str);
+    if (tailMatch && tailMatch[0].length > 0) {
+      pendingTag = tailMatch[0];
+      str = str.slice(0, str.length - pendingTag.length);
+    }
+    let idx = 0;
+    while (idx < str.length) {
+      if (inThinkTag) {
+        const closeMatch = /<\/think>/iu.exec(str.slice(idx));
+        if (!closeMatch) {
+          if (contentChars === 0) thinking = true;
+          return;
+        }
+        inThinkTag = false;
+        idx += closeMatch.index + closeMatch[0].length;
+        continue;
+      }
+      const openMatch = /<think>/iu.exec(str.slice(idx));
+      if (!openMatch) {
+        const rest = str.slice(idx);
+        if (rest.trim()) {
+          contentChars += rest.length;
+          thinking = false;
+        }
+        return;
+      }
+      const before = str.slice(idx, idx + openMatch.index);
+      if (before.trim()) {
+        contentChars += before.length;
+        thinking = false;
+      }
+      inThinkTag = true;
+      if (contentChars === 0) thinking = true;
+      idx += openMatch.index + openMatch[0].length;
+    }
+  };
+
+  const processLine = rawLine => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      if (protocol === 'anthropic' && currentEvent === 'message_stop') done = true;
+      currentEvent = '';
+      return;
+    }
+    const evMatch = /^event:\s*(.*)$/iu.exec(trimmed);
+    if (evMatch) {
+      currentEvent = evMatch[1].trim().toLowerCase();
+      return;
+    }
+    const m = /^data:\s*(.*)$/iu.exec(trimmed);
+    if (!m) return;
+    const payloadStr = m[1].trim();
+    if (!payloadStr) return;
+    if (payloadStr === '[DONE]') {
+      done = true;
+      return;
+    }
+    let chunk;
+    try { chunk = JSON.parse(payloadStr); } catch { return; }
+    const delta = wdKaiExtractSseChunkDelta(chunk, protocol);
+    if (delta.done) {
+      done = true;
+      return;
+    }
+    if (delta.text) {
+      trackTextPiece(delta.text);
+    } else if (delta.reasoning && contentChars === 0) {
+      thinking = true;
+    }
+  };
+
+  return {
+    push(deltaText) {
+      if (!deltaText) return;
+      const combined = lineBuf + String(deltaText);
+      const parts = combined.split(/\r?\n/u);
+      lineBuf = parts.pop() || '';
+      for (const line of parts) processLine(line);
+      if (!done) {
+        const tail = lineBuf.trim();
+        if (protocol !== 'anthropic' && /^data:\s*\[DONE\]$/iu.test(tail)) {
+          done = true;
+        } else if (protocol === 'anthropic') {
+          const tailData = /^data:\s*(\{.*\})$/iu.exec(tail);
+          if (tailData) {
+            try {
+              if (JSON.parse(tailData[1])?.type === 'message_stop') done = true;
+            } catch { /* wait for more bytes */ }
+          }
+        }
+      }
+      emit(done);
+    },
+    isDone: () => done,
+  };
+}
+
+function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, anonymous = true, expectSse = false, protocol = 'openai', onStreamProgress = null }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       const e = new Error('用户已取消请求');
@@ -7239,6 +7404,10 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
     }
     let settled = false;
     let handle = null;
+    let seenLen = 0;
+    const tracker = expectSse
+      ? wdKaiCreateSseProgressTracker(protocol, onStreamProgress)
+      : null;
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
@@ -7254,7 +7423,7 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
     };
     signal?.addEventListener?.('abort', onAbort, { once: true });
     try {
-      handle = gmRequest({
+      const reqOpts = {
         method,
         url,
         headers,
@@ -7281,7 +7450,23 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
           e.wdChannel = 'gm';
           finish(reject, e);
         },
-      });
+      };
+      if (tracker) {
+        reqOpts.onprogress = res => {
+          if (settled) return;
+          const rawText = typeof res?.responseText === 'string' ? res.responseText : '';
+          if (rawText.length > seenLen) {
+            tracker.push(rawText.slice(seenLen));
+            seenLen = rawText.length;
+          }
+          const status = Number(res?.status || 0);
+          if (expectSse && status >= 200 && status < 300 && tracker.isDone()) {
+            finish(resolve, { status, text: rawText, channel: 'gm' });
+            try { handle?.abort?.(); } catch { /* ignore */ }
+          }
+        };
+      }
+      handle = gmRequest(reqOpts);
     } catch (err) {
       const e = new Error('GM_xmlhttpRequest 调用失败');
       e.wdNetwork = true;
@@ -7291,7 +7476,7 @@ function wdKaiGmRequest(gmRequest, { url, method = 'GET', headers = {}, body = n
   });
 }
 
-async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, credentials = 'omit' }) {
+async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, credentials = 'omit', expectSse = false, protocol = 'openai', onStreamProgress = null }) {
   if (typeof fetchFn !== 'function') {
     const e = new Error('当前环境不支持页面 fetch');
     e.wdNetwork = true;
@@ -7317,6 +7502,38 @@ async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, b
       credentials,
       signal: controller?.signal || signal,
     });
+    if (expectSse && res.status >= 200 && res.status < 300 && typeof res.body?.getReader === 'function') {
+      const reader = res.body.getReader();
+      const decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
+      const tracker = wdKaiCreateSseProgressTracker(protocol, onStreamProgress);
+      let text = '';
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            if (decoder) {
+              const tail = decoder.decode();
+              if (tail) { text += tail; tracker.push(tail); }
+            }
+            break;
+          }
+          const piece = typeof value === 'string'
+            ? value
+            : decoder ? decoder.decode(value, { stream: true }) : String(value ?? '');
+          if (piece) {
+            text += piece;
+            tracker.push(piece);
+            if (expectSse && tracker.isDone()) {
+              try { await reader.cancel(); } catch { /* ignore */ }
+              break;
+            }
+          }
+        }
+      } finally {
+        try { reader.releaseLock?.(); } catch { /* ignore */ }
+      }
+      return { status: res.status, text, channel: 'fetch' };
+    }
     const text = await res.text();
     return { status: res.status, text, channel: 'fetch' };
   } catch (err) {
@@ -7344,7 +7561,7 @@ async function wdKaiFetchRequest(fetchFn, { url, method = 'GET', headers = {}, b
 }
 
 async function sendAiHttpRequest(options) {
-  const { transport = 'auto', gmRequest, fetchFn, url, method = 'POST', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal } = options;
+  const { transport = 'auto', gmRequest, fetchFn, url, method = 'POST', headers = {}, body = null, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, signal, expectSse = false, protocol = 'openai', onStreamProgress = null } = options;
   const hasGm = typeof gmRequest === 'function';
   const hasFetch = typeof fetchFn === 'function';
   if (transport === 'gm') {
@@ -7354,25 +7571,25 @@ async function sendAiHttpRequest(options) {
       e.wdChannel = 'gm';
       throw e;
     }
-    return wdKaiGmRequest(gmRequest, { url, method, headers, body, timeoutMs, signal, anonymous: true });
+    return wdKaiGmRequest(gmRequest, { url, method, headers, body, timeoutMs, signal, anonymous: true, expectSse, protocol, onStreamProgress });
   }
   if (transport === 'fetch') {
-    return wdKaiFetchRequest(fetchFn, { url, method, headers, body, timeoutMs, signal, credentials: 'omit' });
+    return wdKaiFetchRequest(fetchFn, { url, method, headers, body, timeoutMs, signal, credentials: 'omit', expectSse, protocol, onStreamProgress });
   }
   if (hasGm) {
     try {
-      return await wdKaiGmRequest(gmRequest, { url, method, headers, body, timeoutMs, signal, anonymous: true });
+      return await wdKaiGmRequest(gmRequest, { url, method, headers, body, timeoutMs, signal, anonymous: true, expectSse, protocol, onStreamProgress });
     } catch (gmErr) {
       if (signal?.aborted || gmErr?.wdAborted || gmErr?.wdTimeout || !hasFetch) throw gmErr;
       try {
-        return await wdKaiFetchRequest(fetchFn, { url, method, headers, body, timeoutMs, signal, credentials: 'omit' });
+        return await wdKaiFetchRequest(fetchFn, { url, method, headers, body, timeoutMs, signal, credentials: 'omit', expectSse, protocol, onStreamProgress });
       } catch (fetchErr) {
         if (signal?.aborted || fetchErr?.wdAborted || fetchErr?.wdTimeout) throw fetchErr;
         throw gmErr;
       }
     }
   }
-  return wdKaiFetchRequest(fetchFn, { url, method, headers, body, timeoutMs, signal, credentials: 'omit' });
+  return wdKaiFetchRequest(fetchFn, { url, method, headers, body, timeoutMs, signal, credentials: 'omit', expectSse, protocol, onStreamProgress });
 }
 
 function buildAiAuthHeaders(settings = {}, protocol = 'openai', { includeContentType = true } = {}) {
@@ -7580,37 +7797,13 @@ function wdKaiExtractSseChatContent(rawText, protocol = 'openai', { allowEmptyTe
       const rawErr = chunk?.error?.message || (typeof chunk?.error === 'string' ? chunk.error : '') || chunk?.message || '服务端返回流式错误';
       throw new Error(`流式响应中断（${redactAiSecret(String(rawErr), apiKey).slice(0, 120)}）`);
     }
-    if (protocol === 'anthropic') {
-      if (chunk.type === 'content_block_delta') {
-        if (chunk.delta?.type === 'text_delta' && typeof chunk.delta?.text === 'string') {
-          parts.push(chunk.delta.text);
-        } else if (chunk.delta?.type === 'thinking_delta') {
-          sawReasoning = true;
-        }
-      } else if (chunk.type === 'content_block_start' && chunk.content_block?.type === 'text' && typeof chunk.content_block?.text === 'string' && chunk.content_block.text) {
-        parts.push(chunk.content_block.text);
-      }
+    const delta = wdKaiExtractSseChunkDelta(chunk, protocol, { allowMessageFallback: !parts.length });
+    if (delta.done) {
+      sawDone = true;
       continue;
     }
-    const choice = chunk?.choices?.[0];
-    const delta = choice?.delta;
-    const deltaContent = delta?.content;
-    const piece = typeof deltaContent === 'string'
-      ? deltaContent
-      : Array.isArray(deltaContent)
-        ? deltaContent.map(p => (typeof p === 'string' ? p : String(p?.text || ''))).join('')
-        : '';
-    if (piece) {
-      parts.push(piece);
-    } else if ((typeof delta?.reasoning_content === 'string' && delta.reasoning_content) || (typeof delta?.reasoning === 'string' && delta.reasoning)) {
-      sawReasoning = true;
-    } else if (!parts.length && choice?.message?.content) {
-      const msgContent = choice.message.content;
-      const fallbackPiece = typeof msgContent === 'string'
-        ? msgContent
-        : Array.isArray(msgContent) ? msgContent.map(p => (typeof p === 'string' ? p : String(p?.text || ''))).join('') : '';
-      if (fallbackPiece) parts.push(fallbackPiece);
-    }
+    if (delta.text) parts.push(delta.text);
+    else if (delta.reasoning) sawReasoning = true;
   }
   if (!sawData) return { matched: false, content: '' };
   if (sawMalformedJson && !sawDone) {
@@ -7659,6 +7852,7 @@ async function invokeAiChat({
   allowEmptyText = false,
   action = 'chat',
   stream = undefined,
+  onStreamProgress = null,
 } = {}) {
   const protocol = resolveAiProtocol(settings);
   const model = String(settings?.model || '').trim();
@@ -7679,6 +7873,9 @@ async function invokeAiChat({
     body: payload,
     timeoutMs,
     signal,
+    expectSse: shouldStream,
+    protocol,
+    onStreamProgress,
   });
   if (res.status < 200 || res.status >= 300) {
     const classified = classifyAiHttpError({
@@ -8165,11 +8362,11 @@ function buildSectionPrompt(courseTitle, section, segments, chunkInfo = null) {
     '你是资深企业课程学习教练。请根据带分段编号 [S01]、[S02]… 的课程字幕，产出一份让学员「花 2 分钟就能看懂、且每条结论均可对照原字幕核验」的结构化学习卡片。',
     '只输出合法 JSON，不要任何前言、解释或额外文字。',
     'JSON Schema：',
-    '{"summary":"1~2句完整陈述句，讲清本节针对什么问题与核心结论(20~80字，禁止省略号、禁止复述课节标题)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号结尾、禁止复制字幕原话片段、禁止把课节标题当内容)","segId":"S01","quote":"对应原字幕关键词或短句(6~24字)"}],"outline":[{"name":"二级主题短语(<=16字，完整无省略号，收敛为2~5组)","points":[{"text":"完整知识点陈述(8~36字，无省略号)","segId":"S01","quote":"对应原字幕短句"}]}],"quiz":[{"question":"基于核心要点的完整自测问题？","answer":"1~2句完整简洁参考答案","segId":"S01","quote":"对应原字幕短句"}],"glossary":[{"term":"专有名词/缩写","definition":"一句完整的白话解释(12~55字，禁止以「课程提及：」开头，禁止省略号)","isCore":true,"importance":"本课重点","segId":"S01","quote":"对应原字幕短句"}]}',
+    '{"summary":"1~2句完整陈述句，讲清本节针对什么问题与核心结论(20~80字，禁止省略号、禁止复述课节标题)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号结尾、禁止复制字幕原话片段、禁止把课节标题当内容)","segId":"S01","quote":"对应原字幕关键词或短句(6~24字)"}],"outline":[{"name":"二级主题短语(<=16字，完整无省略号，收敛为2~4组)","points":[{"text":"完整知识点陈述(8~36字，无省略号)","segId":"S01","quote":"对应原字幕短句"}]}],"glossary":[{"term":"专有名词/缩写","definition":"一句完整的白话解释(12~55字，禁止以「课程提及：」开头，禁止省略号)","isCore":true,"importance":"本课重点","segId":"S01","quote":"对应原字幕短句"}]}',
     '约束：',
     isChunk
-      ? '1. 当前为长课节的子分段：summary 用 1~2 句完整句概括本段核心结论；keyPoints 给 2~3 条（宁少不凑）；outline 给 1~3 组主题；quiz 给 1~2 题；glossary 抽取本段专有名词（无则空数组）；'
-      : '1. keyPoints 严格 3~6 条（宁少不凑），每条必须是「一句完整、包含主谓宾的自足陈述句，8–40 字」，严禁以省略号（… / ...）结尾、严禁复制字幕口语原话片段、严禁把课节标题当内容；outline 收敛为 2~5 个二级主题，每组 2~6 条完整知识点；quiz 给 3~5 个检验是否学会的问题；glossary 抽取 0~6 个关键专有名词；',
+      ? '1. 当前为长课节的子分段：summary 用 1~2 句完整句概括本段核心结论；keyPoints 给 2~3 条（宁少不凑）；outline 给 1~3 组主题；glossary 抽取本段关键专有名词（0~3 个，无则空数组）；'
+      : '1. keyPoints 严格 3~6 条（宁少不凑），每条必须是「一句完整、包含主谓宾的自足陈述句，8–40 字」，严禁以省略号（… / ...）结尾、严禁复制字幕口语原话片段、严禁把课节标题当内容；outline 收敛为 2~4 个二级主题，每组 2~4 条完整知识点；glossary 抽取 0~4 个关键专有名词；',
     '2. glossary 每条释义必须为「一句完整的白话解释」，并用 isCore（布尔）与 importance（"本课重点" 或 "拓展提及"）明确标注是否属于本课重点；严禁使用「课程提及：」「课程提到：」等前缀，严禁出现省略号截断；',
     '3. 所有出处只能引用输入字幕中给出的分段编号 segId（例如 "S01"、"S02"），严禁自行估算或编造时间戳，严禁编造不存在的编号，并附带该段对应的原话关键词短句 quote（供程序自动核验，不得杜撰）；',
     '4. 严格忠于字幕原文，禁止编造原文未提及的概念或结论；禁止出现「其他/杂项」。',
@@ -8187,8 +8384,8 @@ function buildSectionChunkAggregationPrompt(courseTitle, section, chunkPayloads)
   }).join('\n');
   const system = [
     '你是课程学习卡片聚合助手。下面是一节较长课程各个分段的初步提炼结果，请合并重复知识点并收敛为一份完整、易速览的单节学习 JSON（不要任何额外说明）。',
-    'JSON Schema：{"summary":"整节1~2句完整核心结论(20~80字，禁止省略号与标题复述)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","segId":"S01","quote":"对应原话短句"}],"outline":[{"name":"二级主题(<=16字，完整无省略号，收敛为3~5组)","points":[{"text":"完整知识点陈述(8~36字，无省略号)","segId":"S01","quote":"对应原话短句"}]}],"quiz":[{"question":"完整自测问题？","answer":"完整简洁参考答案","segId":"S01","quote":"对应原话短句"}],"glossary":[{"term":"术语","definition":"一句完整白话解释(禁止「课程提及：」前缀与省略号)","isCore":true,"importance":"本课重点","segId":"S01","quote":"对应原话短句"}]}',
-    '要求：keyPoints 严格 3~6 条（宁少不凑），合并同类要点；quiz 收敛为 3~5 题；glossary 标注 isCore 与 importance（"本课重点" 或 "拓展提及"）；所有出处只引用输入中已有的分段编号 segId（如 "S01"），严禁编造编号或时间戳；所有字段严禁以省略号结尾。',
+    'JSON Schema：{"summary":"整节1~2句完整核心结论(20~80字，禁止省略号与标题复述)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","segId":"S01","quote":"对应原话短句"}],"outline":[{"name":"二级主题(<=16字，完整无省略号，收敛为2~4组)","points":[{"text":"完整知识点陈述(8~36字，无省略号)","segId":"S01","quote":"对应原话短句"}]}],"glossary":[{"term":"术语","definition":"一句完整白话解释(禁止「课程提及：」前缀与省略号)","isCore":true,"importance":"本课重点","segId":"S01","quote":"对应原话短句"}]}',
+    '要求：keyPoints 严格 3~6 条（宁少不凑），合并同类要点；glossary 标注 isCore 与 importance（"本课重点" 或 "拓展提及"）；所有出处只引用输入中已有的分段编号 segId（如 "S01"），严禁编造编号或时间戳；所有字段严禁以省略号结尾。',
   ].join('\n');
   return { system, user: `课程：《${courseTitle}》\n课节：《${section.title}》\n\n各分段结果：\n${digest}` };
 }
@@ -8453,7 +8650,81 @@ function splitSegmentsIntoChunks(segments, maxChars = 12000) {
   return chunks;
 }
 
-async function wdKaiCallChatJson({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = WD_AI_CHAT_TIMEOUT_MS }) {
+function wdKaiCreateConcurrencyGate(limit = WD_AI_DEFAULT_CONCURRENCY) {
+  const maxActive = Math.max(1, Math.floor(Number(limit) || 1));
+  let active = 0;
+  const waiters = [];
+  const release = () => {
+    active = Math.max(0, active - 1);
+    while (waiters.length > 0 && active < maxActive) {
+      const next = waiters.shift();
+      next();
+    }
+  };
+  const acquire = signal => {
+    if (signal?.aborted) {
+      const e = new Error('用户已取消请求');
+      e.wdAborted = true;
+      return Promise.reject(e);
+    }
+    if (active < maxActive) {
+      active += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const onWake = () => {
+        signal?.removeEventListener?.('abort', onAbort);
+        if (signal?.aborted) {
+          const e = new Error('用户已取消请求');
+          e.wdAborted = true;
+          reject(e);
+          return;
+        }
+        active += 1;
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = waiters.indexOf(onWake);
+        if (idx >= 0) waiters.splice(idx, 1);
+        const e = new Error('用户已取消请求');
+        e.wdAborted = true;
+        reject(e);
+      };
+      waiters.push(onWake);
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+    });
+  };
+  return {
+    async run(fn, signal) {
+      await acquire(signal);
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    },
+  };
+}
+
+async function wdKaiRunPool(items, concurrency, worker, signal) {
+  const list = Array.isArray(items) ? items : [];
+  const results = new Array(list.length);
+  if (!list.length) return results;
+  const limit = Math.max(1, Math.min(list.length, Math.floor(Number(concurrency) || 1)));
+  let cursor = 0;
+  const runWorker = async () => {
+    while (cursor < list.length) {
+      if (signal?.aborted) return;
+      const idx = cursor;
+      cursor += 1;
+      results[idx] = await worker(list[idx], idx);
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
+async function wdKaiCallChatJson({ settings, messages, gmRequest, fetchFn, signal, timeoutMs = WD_AI_CHAT_TIMEOUT_MS, onStreamProgress = null }) {
   const { content, channel } = await invokeAiChat({
     settings,
     messages,
@@ -8462,6 +8733,7 @@ async function wdKaiCallChatJson({ settings, messages, gmRequest, fetchFn, signa
     fetchFn,
     signal,
     timeoutMs,
+    onStreamProgress,
   });
   return { data: parseStrictJsonContent(content), channel };
 }
@@ -8501,6 +8773,7 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
   const signal = options.signal;
   const maxSectionChars = Number.isFinite(options.maxSectionChars) ? options.maxSectionChars : 12000;
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : WD_AI_CHAT_TIMEOUT_MS;
+  const concurrency = Math.max(1, Math.min(6, Math.floor(Number(options.concurrency) || WD_AI_DEFAULT_CONCURRENCY)));
 
   const allSections = Array.isArray(courseData?.sections) ? courseData.sections : [];
   const selected = scope === 'section'
@@ -8591,9 +8864,7 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
     channel: lastChannel,
   });
 
-  for (let i = 0; i < targetSections.length; i += 1) {
-    if (signal?.aborted) return makeAbortedGuide();
-    const sec = targetSections[i];
+  const prepared = targetSections.map((sec, i) => {
     const rawSegments = Array.isArray(sec.segments) && sec.segments.length
       ? sec.segments
       : cleanAndSegmentCues(sec.cues || [], { sectionId: sec.sectionId || 'current' }).segments;
@@ -8601,24 +8872,64 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
     const secWithSegs = { ...sec, segments };
     const secSegmentIndex = buildSegmentIndex(secWithSegs);
     const zeroSec = buildZeroAiSectionTree(secWithSegs, highlights);
+    const hasSub = sec.hasSubtitle !== false && segments.length > 0;
+    return { index: i, sec, segments, secWithSegs, secSegmentIndex, zeroSec, hasSub };
+  });
 
-    if (sec.hasSubtitle === false || !segments.length) {
-      skippedNoSubtitleSections.push({
-        sectionId: sec.sectionId || null,
-        title: sec.title || `课节 ${i + 1}`,
-        status: sec.subtitleStatus || 'no-subtitle',
-        reason: sec.subtitleReason || '本课无字幕',
-      });
-      resultSections.push(zeroSec);
-      continue;
+  const captionedJobs = prepared.filter(item => item.hasSub);
+  const totalJobs = captionedJobs.length;
+  let completedJobs = 0;
+  const activeJobs = new Map();
+  let wasAborted = false;
+  const llmGate = wdKaiCreateConcurrencyGate(concurrency);
+
+  const emitSectionProgress = (stage = 'section', customTitle = '') => {
+    const activeEntries = [...activeJobs.values()];
+    const activeTitles = activeEntries.map(x => x.title).filter(Boolean);
+    const receivedChars = activeEntries.reduce((sum, x) => sum + (x.chars || 0), 0);
+    const thinking = receivedChars === 0 && activeEntries.some(x => x.thinking);
+    onProgress({
+      done: completedJobs,
+      total: totalJobs,
+      stage,
+      title: customTitle || activeTitles[0] || '',
+      activeCount: activeEntries.length,
+      activeTitles,
+      receivedChars,
+      thinking,
+    });
+  };
+
+  const jobOutcomes = await wdKaiRunPool(captionedJobs, concurrency, async job => {
+    if (signal?.aborted) {
+      wasAborted = true;
+      return { index: job.index, aborted: true };
     }
+    const { index: i, sec, segments, secWithSegs, secSegmentIndex, zeroSec } = job;
+    const secTitle = sec.title || `课节 ${i + 1}`;
+    activeJobs.set(i, { title: secTitle, chars: 0, thinking: false });
+    emitSectionProgress('section');
 
-    onProgress({ done: i, total: targetSections.length, stage: 'section', title: sec.title });
     const chunks = splitSegmentsIntoChunks(segments, maxSectionChars);
-    const chunkPayloads = [];
-    let sectionError = '';
-    for (let c = 0; c < chunks.length; c += 1) {
-      const prompt = buildSectionPrompt(courseData.title, secWithSegs, chunks[c], { index: c + 1, total: chunks.length });
+    const chunkChars = new Array(chunks.length).fill(0);
+    const chunkThinking = new Array(chunks.length).fill(false);
+    const updateChunkStream = (chunkIdx, info) => {
+      chunkChars[chunkIdx] = info?.chars || 0;
+      chunkThinking[chunkIdx] = Boolean(info?.thinking);
+      const entry = activeJobs.get(i);
+      if (entry) {
+        entry.chars = chunkChars.reduce((a, b) => a + b, 0);
+        entry.thinking = entry.chars === 0 && chunkThinking.some(Boolean);
+      }
+      emitSectionProgress('section');
+    };
+
+    const chunkResults = await Promise.all(chunks.map((chunkSegs, c) => llmGate.run(async () => {
+      if (signal?.aborted) {
+        wasAborted = true;
+        return { aborted: true };
+      }
+      const prompt = buildSectionPrompt(courseData.title, secWithSegs, chunkSegs, { index: c + 1, total: chunks.length });
       try {
         const { data, channel } = await wdKaiCallChatJson({
           settings,
@@ -8630,36 +8941,70 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
           fetchFn: options.fetchFn,
           signal,
           timeoutMs,
+          onStreamProgress: info => updateChunkStream(c, info),
         });
-        lastChannel = channel;
-        chunkPayloads.push(normalizeSectionStudyPayload(data, {
-          sectionTitle: sec.title,
-          sectionId: sec.sectionId || 'current',
-          segmentIndex: secSegmentIndex,
-          similarityThreshold: options.similarityThreshold,
-        }));
+        return {
+          ok: true,
+          channel,
+          payload: normalizeSectionStudyPayload(data, {
+            sectionTitle: sec.title,
+            sectionId: sec.sectionId || 'current',
+            segmentIndex: secSegmentIndex,
+            similarityThreshold: options.similarityThreshold,
+          }),
+        };
       } catch (err) {
-        if (err?.wdAborted || signal?.aborted) return makeAbortedGuide();
-        sectionError = err?.message || String(err);
-        if (!firstError) firstError = sectionError;
-        break;
+        if (err?.wdAborted || signal?.aborted) {
+          wasAborted = true;
+          return { aborted: true };
+        }
+        return { ok: false, error: err?.message || String(err) };
+      }
+    }, signal).catch(err => {
+      if (err?.wdAborted || signal?.aborted) {
+        wasAborted = true;
+        return { aborted: true };
+      }
+      return { ok: false, error: err?.message || String(err) };
+    })));
+
+    if (wasAborted || signal?.aborted || chunkResults.some(r => r?.aborted)) {
+      wasAborted = true;
+      activeJobs.delete(i);
+      return { index: i, aborted: true };
+    }
+
+    const chunkPayloads = [];
+    let sectionError = '';
+    let secChannel = null;
+    for (const cr of chunkResults) {
+      if (cr?.ok && cr.payload) {
+        chunkPayloads.push(cr.payload);
+        if (cr.channel) secChannel = cr.channel;
+      } else if (cr?.error && !sectionError) {
+        sectionError = cr.error;
       }
     }
 
-    if (signal?.aborted) return makeAbortedGuide();
-
-    if (chunkPayloads.length > 0 && (!sectionError || chunkPayloads.length >= 1)) {
+    const secWarnings = [];
+    if (chunkPayloads.length > 0) {
       let finalPayload = chunkPayloads[0];
       let chunkSummaries = [];
       if (chunks.length > 1) {
         const mergedFallback = wdKaiMergeChunkFallback(chunkPayloads);
         chunkSummaries = mergedFallback.chunkSummaries;
         if (!sectionError && chunkPayloads.length > 1) {
-          if (signal?.aborted) return makeAbortedGuide();
+          if (signal?.aborted) {
+            wasAborted = true;
+            activeJobs.delete(i);
+            return { index: i, aborted: true };
+          }
           try {
-            onProgress({ done: i, total: targetSections.length, stage: 'section-aggregate', title: `正在收敛课节《${sec.title}》分段要点…` });
+            const aggStage = totalJobs > 1 ? 'section' : 'section-aggregate';
+            const aggTitle = totalJobs > 1 ? '' : `正在收敛课节《${secTitle}》分段要点…`;
+            emitSectionProgress(aggStage, aggTitle);
             const aggPrompt = buildSectionChunkAggregationPrompt(courseData.title, secWithSegs, chunkPayloads);
-            const { data } = await wdKaiCallChatJson({
+            const { data } = await llmGate.run(() => wdKaiCallChatJson({
               settings,
               messages: [
                 { role: 'system', content: aggPrompt.system },
@@ -8669,7 +9014,15 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
               fetchFn: options.fetchFn,
               signal,
               timeoutMs,
-            });
+              onStreamProgress: info => {
+                const entry = activeJobs.get(i);
+                if (entry) {
+                  entry.chars = info?.chars || 0;
+                  entry.thinking = entry.chars === 0 && Boolean(info?.thinking);
+                }
+                emitSectionProgress(aggStage, aggTitle);
+              },
+            }), signal);
             finalPayload = normalizeSectionStudyPayload(data, {
               sectionTitle: sec.title,
               sectionId: sec.sectionId || 'current',
@@ -8677,43 +9030,92 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
               similarityThreshold: options.similarityThreshold,
             });
           } catch (aggErr) {
-            if (aggErr?.wdAborted || signal?.aborted) return makeAbortedGuide();
-            warnings.push(`长课节「${sec.title}」二次聚合失败（${aggErr?.message || aggErr}），已保留每段一句话摘要与分段要点`);
+            if (aggErr?.wdAborted || signal?.aborted) {
+              wasAborted = true;
+              activeJobs.delete(i);
+              return { index: i, aborted: true };
+            }
+            secWarnings.push(`长课节「${sec.title}」二次聚合失败（${aggErr?.message || aggErr}），已保留每段一句话摘要与分段要点`);
             finalPayload = mergedFallback;
           }
         } else {
-          if (sectionError) warnings.push(`长课节「${sec.title}」部分分段失败（${sectionError}），已保留已完成分段的每段一句话摘要`);
+          if (sectionError) secWarnings.push(`长课节「${sec.title}」部分分段失败（${sectionError}），已保留已完成分段的每段一句话摘要`);
           finalPayload = mergedFallback;
         }
       }
-      aiSuccessCount += 1;
-      resultSections.push({
-        sectionId: sec.sectionId || null,
-        sectionIndex: sec.sectionIndex || (i + 1),
-        chapterTitle: sec.chapterTitle || '',
-        title: sec.title || `课节 ${i + 1}`,
-        mode: 'ai',
-        source: sec.source || 'vtt-url',
-        hasSubtitle: true,
-        subtitleStatus: 'ok',
-        subtitleReason: '',
-        subtitleLogs: Array.isArray(sec.subtitleLogs) ? sec.subtitleLogs : [],
-        durationSec: secSegmentIndex.maxEndSec,
-        summary: finalPayload.summary,
-        keyPoints: finalPayload.keyPoints,
-        outline: finalPayload.outline,
-        topics: finalPayload.outline,
-        quiz: finalPayload.quiz,
-        glossary: finalPayload.glossary,
-        timeline: zeroSec.timeline,
-        ...(chunkSummaries.length ? { chunkSummaries } : {}),
-      });
-    } else {
-      const failReason = sectionError || 'AI 解析失败';
-      failedSections.push({ sectionId: sec.sectionId, title: sec.title, reason: failReason });
-      warnings.push(`课节「${sec.title}」AI 解读失败（${failReason}），已降级为本地摘要`);
-      resultSections.push({ ...zeroSec, fallbackReason: failReason });
+      activeJobs.delete(i);
+      completedJobs += 1;
+      emitSectionProgress('section');
+      return {
+        index: i,
+        ok: true,
+        channel: secChannel,
+        warnings: secWarnings,
+        section: {
+          sectionId: sec.sectionId || null,
+          sectionIndex: sec.sectionIndex || (i + 1),
+          chapterTitle: sec.chapterTitle || '',
+          title: secTitle,
+          mode: 'ai',
+          source: sec.source || 'vtt-url',
+          hasSubtitle: true,
+          subtitleStatus: 'ok',
+          subtitleReason: '',
+          subtitleLogs: Array.isArray(sec.subtitleLogs) ? sec.subtitleLogs : [],
+          durationSec: secSegmentIndex.maxEndSec,
+          summary: finalPayload.summary,
+          keyPoints: finalPayload.keyPoints,
+          outline: finalPayload.outline,
+          topics: finalPayload.outline,
+          quiz: finalPayload.quiz,
+          glossary: finalPayload.glossary,
+          timeline: zeroSec.timeline,
+          ...(chunkSummaries.length ? { chunkSummaries } : {}),
+        },
+      };
     }
+
+    const failReason = sectionError || 'AI 解析失败';
+    activeJobs.delete(i);
+    completedJobs += 1;
+    emitSectionProgress('section');
+    return {
+      index: i,
+      ok: false,
+      channel: secChannel,
+      error: failReason,
+      warnings: [`课节「${sec.title}」AI 解读失败（${failReason}），已降级为本地摘要`],
+      failed: { sectionId: sec.sectionId, title: sec.title, reason: failReason },
+      section: { ...zeroSec, fallbackReason: failReason },
+    };
+  }, signal);
+
+  if (wasAborted || signal?.aborted || jobOutcomes.some(o => o?.aborted)) {
+    return makeAbortedGuide();
+  }
+
+  const outcomeByIndex = new Map(jobOutcomes.filter(Boolean).map(o => [o.index, o]));
+  for (const item of prepared) {
+    if (!item.hasSub) {
+      skippedNoSubtitleSections.push({
+        sectionId: item.sec.sectionId || null,
+        title: item.sec.title || `课节 ${item.index + 1}`,
+        status: item.sec.subtitleStatus || 'no-subtitle',
+        reason: item.sec.subtitleReason || '本课无字幕',
+      });
+      resultSections.push(item.zeroSec);
+      continue;
+    }
+    const out = outcomeByIndex.get(item.index);
+    if (out.channel) lastChannel = out.channel;
+    if (Array.isArray(out.warnings) && out.warnings.length) warnings.push(...out.warnings);
+    if (out.ok) {
+      aiSuccessCount += 1;
+    } else {
+      if (out.error && !firstError) firstError = out.error;
+      if (out.failed) failedSections.push(out.failed);
+    }
+    resultSections.push(out.section);
   }
 
   const skippedSummary = skippedNoSubtitleSections.length
@@ -8759,7 +9161,7 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
   }
 
   if (scope === 'course' && aiSuccessCount > 1 && !signal?.aborted) {
-    onProgress({ done: targetSections.length, total: targetSections.length, stage: 'aggregate', title: '正在聚合整门课知识地图与总览…' });
+    onProgress({ done: totalJobs, total: totalJobs, stage: 'aggregate', title: '正在聚合整门课知识地图与总览…' });
     try {
       const aiOnly = resultSections.filter(s => s.mode === 'ai');
       const aggPrompt = buildCourseAggregationPrompt(courseData.title, aiOnly);
@@ -8773,6 +9175,16 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
         fetchFn: options.fetchFn,
         signal,
         timeoutMs,
+        onStreamProgress: info => {
+          onProgress({
+            done: totalJobs,
+            total: totalJobs,
+            stage: 'aggregate',
+            title: '正在聚合整门课知识地图与总览…',
+            receivedChars: info?.chars || 0,
+            thinking: Boolean(info?.thinking),
+          });
+        },
       });
       const cleanOverview = sanitizeCompleteText(data.overview || '', { maxLen: 140, allowShort: true, stripPrefixes: true });
       if (cleanOverview) overview = cleanOverview;
@@ -8838,7 +9250,7 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
     sections: resultSections,
   };
   const markdown = buildKnowledgeMarkdown(tree);
-  onProgress({ done: targetSections.length, total: targetSections.length, stage: 'done', title: '完成' });
+  onProgress({ done: totalJobs, total: totalJobs, stage: 'done', title: '完成' });
   return {
     tree,
     markdown,
@@ -8890,6 +9302,43 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
   let testAbort = null;
   let captureAbort = null;
   let lastCourseData = null;
+  let lastCourseDataAt = 0;
+  let lastCourseDataScope = null;
+  const wdSubtitleReuseTtlMs = 5 * 60 * 1000;
+  const clearSubtitleReuseCache = () => {
+    lastCourseDataAt = 0;
+    lastCourseDataScope = null;
+  };
+  const rememberCourseData = (data, dataScope, aborted = false) => {
+    if (!data) return;
+    lastCourseData = data;
+    if (aborted || !data.courseId) {
+      clearSubtitleReuseCache();
+      return;
+    }
+    lastCourseDataAt = Date.now();
+    lastCourseDataScope = dataScope === 'course' ? 'course' : 'section';
+  };
+  const canReuseCourseData = (liveCid, neededScope, targetSecId) => {
+    if (!lastCourseData || !lastCourseData.courseId || !liveCid) return false;
+    if (String(lastCourseData.courseId) !== String(liveCid)) return false;
+    if (!lastCourseDataAt || Date.now() - lastCourseDataAt > wdSubtitleReuseTtlMs) return false;
+    if (!(lastCourseData.captionedSections > 0)) return false;
+    const sections = Array.isArray(lastCourseData.sections) ? lastCourseData.sections : [];
+    if (!sections.length) return false;
+    if (neededScope === 'section') {
+      if (!targetSecId) return false;
+      const matched = sections.find(s => String(s.sectionId) === String(targetSecId));
+      return Boolean(
+        matched
+        && matched.hasSubtitle === true
+        && matched.subtitleChecked !== false
+        && ((matched.segments?.length || 0) > 0 || (matched.cues?.length || 0) > 0),
+      );
+    }
+    if (lastCourseDataScope !== 'course') return false;
+    return sections.every(sec => sec && sec.subtitleChecked !== false && sec.subtitleStatus !== 'pending' && sec.subtitleStatus !== 'fetch-error');
+  };
   const capturingCourses = new Set();
   const capturedSessions = new Map(); // courseId -> 'ai' | 'local' | 'no-subtitle'
   const settingsListeners = new Set();
@@ -9052,7 +9501,11 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
       captureAbort = ac;
       try {
         const data = await collectCourseSubtitles({ win, pageWin, scope: 'course', httpGet: httpGetVtt, signal: ac?.signal });
+        if (ac?.signal?.aborted) return existing;
         if (!data || !data.courseId || String(data.courseId) !== targetId) return existing;
+        if (getLiveRouteInfo().courseId === targetId && data.captionedSections > 0) {
+          rememberCourseData(data, 'course', false);
+        }
         const estimates = {
           section: estimateKnowledgeTokens(data, 'section'),
           course: estimateKnowledgeTokens(data, 'course'),
@@ -9163,7 +9616,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
     },
     async collect(scope = 'course', sectionId = null) {
       const data = await collectCourseSubtitles({ win, pageWin, scope, sectionId, httpGet: httpGetVtt });
-      lastCourseData = data;
+      rememberCourseData(data, scope, false);
       return {
         courseData: data,
         estimates: {
@@ -9209,6 +9662,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
             sections: archived.tree?.sections || [],
           };
           lastCourseData = data;
+          clearSubtitleReuseCache();
           const focusSecId = sectionId || data.activeSectionId || data.sections?.[0]?.sectionId || null;
           const effectiveScope = sectionId && scope === 'section' ? 'section' : scope;
           const estimates = archived.estimates || {
@@ -9319,8 +9773,13 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
 
         const effectiveScope = sectionId && scope === 'section' ? 'section' : scope;
         const collectScope = preferCacheOnOpen && !sectionId ? 'course' : effectiveScope;
-        const data = await collectCourseSubtitles({ win, pageWin, scope: collectScope, sectionId, httpGet: httpGetVtt, signal: ac?.signal });
-        lastCourseData = data;
+        let data;
+        if (useAi && !forceRefresh && canReuseCourseData(live.courseId, collectScope, sectionId)) {
+          data = sectionId ? { ...lastCourseData, activeSectionId: sectionId } : lastCourseData;
+        } else {
+          data = await collectCourseSubtitles({ win, pageWin, scope: collectScope, sectionId, httpGet: httpGetVtt, signal: ac?.signal });
+          rememberCourseData(data, collectScope, Boolean(ac?.signal?.aborted));
+        }
         const focusSecId = sectionId || data.activeSectionId;
         const estimates = {
           section: estimateKnowledgeTokens({ ...data, activeSectionId: focusSecId }, 'section'),
@@ -11523,7 +11982,7 @@ function createPanel(win, controller, version, knowledge = null) {
     '.kg-more-panel button:disabled{background:var(--disabled-bg);color:var(--disabled-text);border:1px solid var(--disabled-border);cursor:not-allowed}',
     '.kg-more-sep{height:1px;background:var(--border);margin:var(--space-2xs) var(--space-xs)}',
     '.kg-estimate{font-size:12px;color:var(--text-2);display:flex;flex-direction:column;gap:var(--space-2xs);line-height:1.5}',
-    '.kg-banner{flex-shrink:0;font-size:12.5px;padding:var(--space-xs) var(--space-xl);background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn);white-space:pre-wrap;line-height:1.5}',
+    '.kg-banner{flex-shrink:0;font-size:12.5px;padding:var(--space-xs) var(--space-xl);background:var(--warn-soft);border-bottom:1px solid var(--warn-border);color:var(--warn);white-space:pre-wrap;line-height:1.5;font-variant-numeric:tabular-nums}',
     '.kg-banner[data-tone=info]{background:var(--surface);border-bottom-color:var(--border);color:var(--text-2)}',
     '.kg-workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 368px;background:var(--bg);color:var(--text)}',
     '.kg-workspace[data-tab="map"]{grid-template-columns:1fr}',
@@ -12901,6 +13360,12 @@ function createPanel(win, controller, version, knowledge = null) {
       kgModal.progressFill.style.transform = '';
     }
   };
+  const formatProgressBanner = baseText => {
+    if (!baseText) return '';
+    if (!kgStartedAt) return baseText;
+    const secs = Math.floor((Date.now() - kgStartedAt) / 1000);
+    return secs >= 1 ? `${baseText} · 已耗时 ${secs}s` : baseText;
+  };
   const startKgProgress = (baseText = '') => {
     stopKgProgress();
     kgStartedAt = Date.now();
@@ -12915,9 +13380,8 @@ function createPanel(win, controller, version, knowledge = null) {
     }, 500);
     kgElapsedTimer = win.setInterval(() => {
       if (!kgModal || !kgRunning || !kgStartedAt) return;
-      const secs = Math.floor((Date.now() - kgStartedAt) / 1000);
-      if (secs >= 1 && kgBannerBaseText) {
-        setKgBanner(`${kgBannerBaseText}（已耗时 ${secs}s）`, 'info');
+      if (kgBannerBaseText) {
+        setKgBanner(formatProgressBanner(kgBannerBaseText), 'info');
       }
     }, 1000);
   };
@@ -13311,6 +13775,10 @@ function createPanel(win, controller, version, knowledge = null) {
     titleEl.className = 'kg-source-callout-title';
     titleEl.dataset.kgSourceCalloutTitle = '';
 
+    const captionedSecs = (Array.isArray(tree?.sections) ? tree.sections : []).filter(s => s && s.hasSubtitle !== false);
+    const focusSec = captionedSecs.find(s => String(s.sectionId) === String(kgFocusSectionId || tree?.activeSectionId || '')) || captionedSecs[0] || null;
+    const preferSectionCallout = Boolean(!isFallback && hasKey && kgLastScope === 'course' && captionedSecs.length > 1 && focusSec);
+
     let descText = '';
     if (isPartial) {
       const detail = failedList.slice(0, 2).map(f => `《${f.title || '课节'}》（${f.reason || '调用失败'}）`).join('、');
@@ -13322,6 +13790,8 @@ function createPanel(win, controller, version, knowledge = null) {
       descText = rawReason.startsWith('降级原因') ? rawReason : `降级原因：${rawReason}`;
     } else if (!hasKey) {
       descText = '当前尚未配置 API Key，下方内容由本地字幕规则提炼（不消耗 token）；配置后即可使用 AI 解读。';
+    } else if (preferSectionCallout) {
+      descText = `已检测到本地 AI 配置，当前展示为默认本地摘要（0 token）；点「AI 解读本节」可快速解读当前节，或「解读全课」并行分析全部 ${captionedSecs.length} 节。`;
     } else {
       descText = '已检测到本地 AI 配置，当前展示为默认本地摘要（0 token）；点击「立即 AI 解读」即可生成完整讲解。';
     }
@@ -13331,10 +13801,21 @@ function createPanel(win, controller, version, knowledge = null) {
 
     const actions = element('div', '', callout); actions.className = 'kg-source-callout-actions';
     if (!isFallback && hasKey) {
-      const runAiBtn = element('button', '立即 AI 解读', actions);
-      runAiBtn.type = 'button'; runAiBtn.className = 'kg-mini-btn primary';
-      runAiBtn.dataset.action = 'kg-callout-run-ai';
-      runAiBtn.addEventListener('click', () => runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }));
+      if (preferSectionCallout) {
+        const runSecBtn = element('button', 'AI 解读本节', actions);
+        runSecBtn.type = 'button'; runSecBtn.className = 'kg-mini-btn primary';
+        runSecBtn.dataset.action = 'kg-callout-run-ai';
+        runSecBtn.addEventListener('click', () => runKnowledge({ scope: 'section', sectionId: focusSec.sectionId, useAi: true, forceRefresh: false }));
+        const runCourseBtn = element('button', `解读全课（${captionedSecs.length}节）`, actions);
+        runCourseBtn.type = 'button'; runCourseBtn.className = 'kg-mini-btn ghost';
+        runCourseBtn.dataset.action = 'kg-callout-run-course';
+        runCourseBtn.addEventListener('click', () => runKnowledge({ scope: 'course', sectionId: focusSec.sectionId, useAi: true, forceRefresh: false }));
+      } else {
+        const runAiBtn = element('button', '立即 AI 解读', actions);
+        runAiBtn.type = 'button'; runAiBtn.className = 'kg-mini-btn primary';
+        runAiBtn.dataset.action = 'kg-callout-run-ai';
+        runAiBtn.addEventListener('click', () => runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }));
+      }
       const cfgBtn = element('button', '前往 AI 设置', actions);
       cfgBtn.type = 'button'; cfgBtn.className = 'kg-mini-btn ghost';
       cfgBtn.dataset.action = 'kg-callout-settings';
@@ -14717,18 +15198,32 @@ function createPanel(win, controller, version, knowledge = null) {
         preferCacheOnOpen,
         onProgress: p => {
           if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
+          const streamSuffix = p.thinking
+            ? '（思考中）'
+            : (p.receivedChars > 0 ? `（已接收 ${p.receivedChars} 字）` : '');
           if (p.stage === 'section') {
-            const msg = `AI 分段分析进度：${p.done + 1}/${p.total} ${p.title || ''}`.trim();
-            setKgBanner(msg, 'info');
-            updateKgProgress(p.total > 0 ? (p.done + 0.5) / p.total : null, msg);
+            let msg = '';
+            let ratio = null;
+            if (p.total > 1) {
+              const activeHint = p.activeCount > 1
+                ? `（${p.activeCount} 节并行）`
+                : (p.title ? ` ${p.title}` : '');
+              msg = `AI 并行解读 ${p.done}/${p.total}${activeHint}${streamSuffix}`.trim();
+              ratio = Math.min(0.88, (p.done + Math.min(0.85, (p.activeCount || 1) * 0.35)) / p.total);
+            } else {
+              msg = `AI 解读本节：${p.title || '当前课节'}${streamSuffix}`.trim();
+              ratio = p.receivedChars > 0 ? Math.min(0.85, 0.2 + p.receivedChars / 1800) : null;
+            }
+            updateKgProgress(ratio, msg);
+            setKgBanner(formatProgressBanner(msg), 'info');
           } else if (p.stage === 'section-aggregate') {
-            const msg = p.title || '正在收敛长课节要点…';
-            setKgBanner(msg, 'info');
-            updateKgProgress(0.84, msg);
+            const msg = `${p.title || '正在收敛长课节要点…'}${streamSuffix}`;
+            updateKgProgress(p.total > 1 ? Math.min(0.88, (p.done + 0.5) / p.total) : 0.84, msg);
+            setKgBanner(formatProgressBanner(msg), 'info');
           } else if (p.stage === 'aggregate') {
-            const msg = p.title || '正在聚合整门课知识地图与总览…';
-            setKgBanner(msg, 'info');
+            const msg = `${p.title || '正在聚合整门课知识地图与总览…'}${streamSuffix}`;
             updateKgProgress(0.92, msg);
+            setKgBanner(formatProgressBanner(msg), 'info');
           }
         },
       });
