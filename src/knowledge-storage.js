@@ -463,30 +463,36 @@ export function listIndexedCourseIds(win, options = {}) {
 
 function wdKstCompactCourseData(courseData) {
   if (!courseData || typeof courseData !== 'object') return null;
-  const sections = (Array.isArray(courseData.sections) ? courseData.sections : []).map(sec => ({
-    sectionId: sec.sectionId || null,
-    sectionIndex: sec.sectionIndex || null,
-    chapterTitle: sec.chapterTitle || '',
-    title: sec.title || '课节',
-    active: Boolean(sec.active),
-    hasSubtitle: sec.hasSubtitle !== false,
-    subtitleChecked: Boolean(sec.subtitleChecked),
-    subtitleStatus: sec.subtitleStatus || (sec.hasSubtitle === false ? 'missing' : 'ready'),
-    subtitleReason: sec.subtitleReason || '',
-    source: sec.source || '',
-    segments: Array.isArray(sec.segments) ? sec.segments : (Array.isArray(sec.timeline) ? sec.timeline : []),
-    timeline: Array.isArray(sec.timeline) ? sec.timeline : (Array.isArray(sec.segments) ? sec.segments : []),
-  }));
+  const sections = (Array.isArray(courseData.sections) ? courseData.sections : []).map(sec => {
+    const segs = Array.isArray(sec.segments) ? sec.segments : (Array.isArray(sec.timeline) ? sec.timeline : []);
+    const hasSub = sec.hasSubtitle === false
+      ? false
+      : (segs.length > 0 ? true : (typeof sec.hasSubtitle === 'boolean' && sec.subtitleChecked ? sec.hasSubtitle : null));
+    return {
+      sectionId: sec.sectionId || null,
+      sectionIndex: sec.sectionIndex || null,
+      chapterTitle: sec.chapterTitle || '',
+      title: sec.title || '课节',
+      active: Boolean(sec.active),
+      hasSubtitle: hasSub,
+      subtitleChecked: Boolean(sec.subtitleChecked || segs.length > 0 || sec.hasSubtitle === false),
+      subtitleStatus: sec.subtitleStatus || (hasSub === false ? 'missing' : (hasSub === true ? 'ready' : 'pending')),
+      subtitleReason: sec.subtitleReason || '',
+      source: sec.source || '',
+      segments: segs,
+      timeline: Array.isArray(sec.timeline) ? sec.timeline : segs,
+    };
+  });
   return {
     courseId: courseData.courseId || null,
     title: courseData.title || '',
     activeSectionId: courseData.activeSectionId || sections[0]?.sectionId || null,
     captionedSections: Number.isFinite(courseData.captionedSections)
       ? courseData.captionedSections
-      : sections.filter(s => s.hasSubtitle !== false && s.segments.length > 0).length,
+      : sections.filter(s => s.hasSubtitle === true && s.segments.length > 0).length,
     hasAnySubtitle: typeof courseData.hasAnySubtitle === 'boolean'
       ? courseData.hasAnySubtitle
-      : sections.some(s => s.hasSubtitle !== false && s.segments.length > 0),
+      : sections.some(s => s.hasSubtitle === true && s.segments.length > 0),
     skippedNoSubtitleSections: Array.isArray(courseData.skippedNoSubtitleSections) ? courseData.skippedNoSubtitleSections : [],
     sections,
   };
@@ -499,8 +505,16 @@ export function saveCourseGuideArchive(win, courseId, archive, options = {}) {
   }
   const existing = loadCourseGuideArchive(win, cid, options);
   const incomingTitle = String(archive.title || archive.courseTitle || archive.tree?.courseTitle || '').trim();
-  // Never downgrade an existing AI guide back to a silent local capture unless explicitly forced
-  if (existing && existing.status === 'ai' && archive.status !== 'ai' && options.allowDowngrade !== true) {
+  const incomingHasSub = typeof archive.hasSubtitle === 'boolean' ? archive.hasSubtitle : true;
+  const incomingIsAnyAi = incomingHasSub && (archive.status === 'ai' || archive.usedAi === true);
+  const incomingIsCleanAi = incomingHasSub && (archive.status === 'ai' || (archive.usedAi === true && archive.fallback !== true));
+  // Never downgrade an existing AI guide (or pollute a clean AI guide with fallback failure) unless explicitly forced
+  if (
+    existing
+    && existing.status === 'ai'
+    && options.allowDowngrade !== true
+    && (!incomingIsAnyAi || (!existing.fallback && !incomingIsCleanAi))
+  ) {
     const mergedMeta = {
       ...existing,
       title: incomingTitle || existing.title,
@@ -516,11 +530,11 @@ export function saveCourseGuideArchive(win, courseId, archive, options = {}) {
   const sections = compactData?.sections || archive.tree?.sections || [];
   const captionedSections = Number.isFinite(archive.captionedSections)
     ? archive.captionedSections
-    : (Number.isFinite(compactData?.captionedSections) ? compactData.captionedSections : sections.filter(s => s.hasSubtitle !== false).length);
+    : (Number.isFinite(compactData?.captionedSections) ? compactData.captionedSections : sections.filter(s => s.hasSubtitle === true || (s.segments?.length || 0) > 0).length);
   const hasSubtitle = typeof archive.hasSubtitle === 'boolean' ? archive.hasSubtitle : captionedSections > 0;
   const status = !hasSubtitle
     ? 'no-subtitle'
-    : (archive.usedAi && !archive.fallback ? 'ai' : (archive.status === 'ai' || archive.usedAi ? 'ai' : 'local'));
+    : (archive.status === 'ai' || archive.usedAi ? 'ai' : 'local');
   const payload = {
     courseId: cid,
     title: incomingTitle || existing?.title || '课程导览',

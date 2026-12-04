@@ -427,57 +427,36 @@ test('IME 输入法组合态不误发提问或离焦，关窗重开不串台，�
   }
 });
 
-test('多节本地摘要横幅优先提供「AI 解读本节」并显式区分「解读全课（N节）」，避免误触整门课串行', async () => {
+test('纯单视频 AI 讲义交互：默认仅解读当前视频、不展示全课入口、进度横幅简洁展示流式字数', async () => {
   const dom = new JSDOM('<!doctype html><body></body>', {
     url: 'https://wangda.chinamobile.com/#/study/course/detail/c-multi/6',
   });
   const win = dom.window;
   const analyzeCalls = [];
-  const makeMultiTree = (scope, usedAi = false) => ({
-    courseId: 'c-multi',
-    courseTitle: '多节提速验证课',
-    scope,
-    mode: usedAi ? 'ai' : 'local',
-    activeSectionId: 'sec-1',
-    hasAnySubtitle: true,
-    overview: '总览内容',
-    sections: scope === 'section'
-      ? [{
-        sectionId: 'sec-1',
-        sectionIndex: 1,
-        title: '第1节 核心架构',
-        hasSubtitle: true,
-        mode: usedAi ? 'ai' : 'local',
-        summary: '第1节小结',
-        keyPoints: [{ text: '第1节完整要点。', segId: 'S01', refKey: 'sec-1#S01', seconds: 5 }],
-        segments: [{ segId: 'S01', refKey: 'sec-1#S01', index: 1, startSec: 5, endSec: 20, timestamp: '00:05', text: '第1节字幕内容。' }],
-        timeline: [{ segId: 'S01', refKey: 'sec-1#S01', index: 1, startSec: 5, endSec: 20, timestamp: '00:05', text: '第1节字幕内容。' }],
-      }]
-      : [
-        {
-          sectionId: 'sec-1',
-          sectionIndex: 1,
-          title: '第1节 核心架构',
-          hasSubtitle: true,
-          mode: usedAi ? 'ai' : 'local',
-          summary: '第1节小结',
-          keyPoints: [{ text: '第1节完整要点。', segId: 'S01', refKey: 'sec-1#S01', seconds: 5 }],
-          segments: [{ segId: 'S01', refKey: 'sec-1#S01', index: 1, startSec: 5, endSec: 20, timestamp: '00:05', text: '第1节字幕内容。' }],
-          timeline: [{ segId: 'S01', refKey: 'sec-1#S01', index: 1, startSec: 5, endSec: 20, timestamp: '00:05', text: '第1节字幕内容。' }],
-        },
-        {
-          sectionId: 'sec-2',
-          sectionIndex: 2,
-          title: '第2节 运维实战',
-          hasSubtitle: true,
-          mode: usedAi ? 'ai' : 'local',
-          summary: '第2节小结',
-          keyPoints: [{ text: '第2节完整要点。', segId: 'S01', refKey: 'sec-2#S01', seconds: 10 }],
-          segments: [{ segId: 'S01', refKey: 'sec-2#S01', index: 1, startSec: 10, endSec: 25, timestamp: '00:10', text: '第2节字幕内容。' }],
-          timeline: [{ segId: 'S01', refKey: 'sec-2#S01', index: 1, startSec: 10, endSec: 25, timestamp: '00:10', text: '第2节字幕内容。' }],
-        },
-      ],
-  });
+  const allSections = [
+    {
+      sectionId: 'sec-1',
+      sectionIndex: 1,
+      title: '第1节 核心架构',
+      hasSubtitle: true,
+      mode: 'local',
+      summary: '第1节小结',
+      keyPoints: [{ text: '第1节完整要点。', segId: 'S01', refKey: 'sec-1#S01', seconds: 5 }],
+      segments: [{ segId: 'S01', refKey: 'sec-1#S01', index: 1, startSec: 5, endSec: 20, timestamp: '00:05', text: '第1节字幕内容。' }],
+      timeline: [{ segId: 'S01', refKey: 'sec-1#S01', index: 1, startSec: 5, endSec: 20, timestamp: '00:05', text: '第1节字幕内容。' }],
+    },
+    {
+      sectionId: 'sec-2',
+      sectionIndex: 2,
+      title: '第2节 运维实战',
+      hasSubtitle: true,
+      mode: 'local',
+      summary: '第2节小结',
+      keyPoints: [{ text: '第2节完整要点。', segId: 'S01', refKey: 'sec-2#S01', seconds: 10 }],
+      segments: [{ segId: 'S01', refKey: 'sec-2#S01', index: 1, startSec: 10, endSec: 25, timestamp: '00:10', text: '第2节字幕内容。' }],
+      timeline: [{ segId: 'S01', refKey: 'sec-2#S01', index: 1, startSec: 10, endSec: 25, timestamp: '00:10', text: '第2节字幕内容。' }],
+    },
+  ];
   let releasePending = null;
   const mockKg = {
     getSettings: () => ({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-ok', transport: 'auto' }),
@@ -495,16 +474,25 @@ test('多节本地摘要横幅优先提供「AI 解读本节」并显式区分�
     seek: () => ({ ok: true, message: 'ok' }),
     async analyze(opts) {
       analyzeCalls.push({ scope: opts.scope, sectionId: opts.sectionId, useAi: opts.useAi });
-      if (opts.useAi && opts.scope === 'course') {
-        opts.onProgress?.({ done: 0, total: 2, stage: 'section', title: '第1节 核心架构', activeCount: 2, activeTitles: ['第1节 核心架构', '第2节 运维实战'], receivedChars: 240, thinking: false });
+      const targetSec = allSections.find(s => s.sectionId === (opts.sectionId || 'sec-1')) || allSections[0];
+      if (opts.useAi) {
+        opts.onProgress?.({ done: 0, total: 1, stage: 'section', title: targetSec.title, activeCount: 1, activeTitles: [targetSec.title], receivedChars: 240, thinking: false });
         await new Promise(resolve => { releasePending = resolve; });
       }
-      const tree = makeMultiTree(opts.scope, Boolean(opts.useAi));
       return {
-        courseData: { courseId: 'c-multi', title: '多节提速验证课', activeSectionId: 'sec-1', captionedSections: 2, sections: makeMultiTree('course').sections },
-        estimates: {},
-        tree,
-        markdown: '# 多节提速验证课',
+        courseData: { courseId: 'c-multi', title: '单视频讲义验证课', activeSectionId: targetSec.sectionId, captionedSections: 2, sections: allSections },
+        estimates: { section: { summaryText: '预计 1 次请求，~1k tokens' }, course: { summaryText: '不应展示的整课估算' } },
+        tree: {
+          courseId: 'c-multi',
+          courseTitle: '单视频讲义验证课',
+          scope: 'section',
+          mode: opts.useAi ? 'ai' : 'local',
+          activeSectionId: targetSec.sectionId,
+          hasAnySubtitle: true,
+          overview: targetSec.summary,
+          sections: [{ ...targetSec, mode: opts.useAi ? 'ai' : 'local' }],
+        },
+        markdown: '# 单视频讲义验证课',
         usedAi: Boolean(opts.useAi),
         fallback: false,
         noSubtitle: false,
@@ -520,37 +508,32 @@ test('多节本地摘要横幅优先提供「AI 解读本节」并显式区分�
     const root = win.document.querySelector('#wangda-assistant').shadowRoot;
     root.querySelector('[data-action="toggle"]').click();
     root.querySelector('[data-panel-tab="guides"]').click();
+    assert.equal(root.querySelector('[data-action="knowledge-open"]').textContent, '打开讲义');
     root.querySelector('[data-action="knowledge-open"]').click();
     for (let i = 0; i < 30; i += 1) await Promise.resolve();
 
     const modal = root.querySelector('[data-knowledge-modal]');
-    const callout = modal.querySelector('[data-kg-pane="quick"] [data-kg-source-callout]');
-    const primaryBtn = callout.querySelector('[data-action="kg-callout-run-ai"]');
-    const courseBtn = callout.querySelector('[data-action="kg-callout-run-course"]');
-    assert.equal(primaryBtn.textContent, 'AI 解读本节', '多节本地摘要主按钮应明确为「AI 解读本节」');
-    assert.equal(courseBtn.textContent, '解读全课（2节）', '应并排提供显式「解读全课（2节）」入口');
+    assert.equal(analyzeCalls[0].scope, 'section', '打开弹窗默认只读取当前单个视频');
+    assert.equal(modal.querySelector('[data-action="kg-ai-section"]').textContent, '解读当前视频');
+    assert.equal(modal.querySelector('[data-action="kg-ai-course"]'), null, '菜单内不得再保留全课解读按钮');
+    assert.equal(modal.querySelector('[data-action="kg-callout-run-course"]'), null, '横幅内不得再保留全课解读按钮');
+    assert.match(modal.querySelector('[data-kg-estimate]').textContent, /当前视频预估/u);
+    assert.doesNotMatch(modal.querySelector('[data-kg-estimate]').textContent, /不应展示的整课估算/u);
 
-    // 1. Clicking primary callout button runs ONLY single section (fast)
+    const primaryBtn = modal.querySelector('[data-action="kg-callout-run-ai"]');
+    assert.equal(primaryBtn.textContent, '解读当前视频');
+
+    // Click primary callout button -> decodes current single video & shows clean streaming progress banner
     primaryBtn.click();
-    for (let i = 0; i < 30; i += 1) await Promise.resolve();
-    const lastCallAfterPrimary = analyzeCalls.at(-1);
-    assert.equal(lastCallAfterPrimary.scope, 'section');
-    assert.equal(lastCallAfterPrimary.sectionId, 'sec-1');
-    assert.equal(lastCallAfterPrimary.useAi, true);
-
-    // 2. Re-open full course local view and click explicit "解读全课（2节）" -> runs scope:'course' & shows concurrent progress banner
-    root.querySelector('[data-action="kg-close"]').click();
-    root.querySelector('[data-action="knowledge-open"]').click();
-    for (let i = 0; i < 30; i += 1) await Promise.resolve();
-    const modal2 = root.querySelector('[data-knowledge-modal]');
-    modal2.querySelector('[data-action="kg-callout-run-course"]').click();
     for (let i = 0; i < 15; i += 1) await Promise.resolve();
-    const bannerText = modal2.querySelector('[data-kg-banner]').textContent;
-    assert.match(bannerText, /AI 并行解读 0\/2.*2 节并行.*已接收 240 字/u, '并发进度横幅应展示并行数与流式接收字数');
+    const bannerText = modal.querySelector('[data-kg-banner]').textContent;
+    assert.match(bannerText, /正在解读当前视频：第1节 核心架构.*已接收 240 字/u);
     assert.ok((bannerText.match(/·/gu) || []).length <= 1, '进度横幅不得出现多段中点串烧');
     releasePending?.();
     for (let i = 0; i < 30; i += 1) await Promise.resolve();
-    assert.equal(analyzeCalls.at(-1).scope, 'course');
+    assert.equal(analyzeCalls.at(-1).scope, 'section');
+    assert.equal(analyzeCalls.at(-1).sectionId, 'sec-1');
+    assert.equal(analyzeCalls.at(-1).useAi, true);
   } finally {
     panel.destroy();
     dom.window.close();

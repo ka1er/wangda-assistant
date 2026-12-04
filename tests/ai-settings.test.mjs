@@ -1460,6 +1460,167 @@ test('AI 导览提速链路：全局共享 3 路并发闸门、取消/降级保�
     const beforeForce = vttFetches;
     await svc.analyze({ scope: 'section', sectionId: 'sec-r1', useAi: true, forceRefresh: true });
     assert.ok(vttFetches > beforeForce, '显式重新生成（forceRefresh）应重新抓取最新字幕');
+
+    // 3f. Per-video AI archive merging + cross-course offline single-video reopen preserves both videos without overwriting
+    const archivedAfterTwo = svc.loadCourseArchive('c-reuse');
+    assert.ok(archivedAfterTwo);
+    assert.deepEqual(archivedAfterTwo.tree.sections.map(s => s.sectionId), ['sec-r1', 'sec-r2'], '逐个视频生成 AI 讲义后归档应同时保留全部视频');
+    assert.ok(archivedAfterTwo.tree.sections.every(s => s.mode === 'ai'), '两个视频的 AI 讲义都应合并保存在归档中，互不覆盖');
+
+    win.location.hash = '#/study/course/detail/c-other/6';
+    const offlineSec1 = await svc.analyze({ courseId: 'c-reuse', scope: 'section', sectionId: 'sec-r1', useAi: false, preferCacheOnOpen: true });
+    assert.equal(offlineSec1.isArchivedView, true);
+    assert.equal(offlineSec1.usedAi, true);
+    assert.deepEqual(offlineSec1.tree.sections.map(s => s.sectionId), ['sec-r1']);
+    const offlineSec2 = await svc.analyze({ courseId: 'c-reuse', scope: 'section', sectionId: 'sec-r2', useAi: false, preferCacheOnOpen: true });
+    assert.equal(offlineSec2.isArchivedView, true);
+    assert.equal(offlineSec2.usedAi, true);
+    assert.deepEqual(offlineSec2.tree.sections.map(s => s.sectionId), ['sec-r2']);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('单视频归档合并与跨课回溯边界：未探测节不洗白、单节无字幕不锁整课、失败降级不污染、离线切换本地摘要生效', async () => {
+  const dom = new JSDOM(`
+    <!doctype html><body>
+      <div class="course-side-title-row"><span class="text-overflow" title="单视频边界验证课">单视频边界验证课</span></div>
+      <div class="chapter-list chapter-all"><ul><li>
+        <div class="list-title">第一章</div>
+        <dl class="focus" id="D1show-sectionssec-m1" data-courseId="c-sv" data-resourceId="att-m1"><dt><span class="qcontent" title="第1节 无字幕开场">1</span></dt></dl>
+        <dl id="D1show-sectionssec-m2" data-courseId="c-sv" data-resourceId="att-m2"><dt><span class="qcontent" title="第2节 核心架构">2</span></dt></dl>
+        <dl id="D1show-sectionssec-m3" data-courseId="c-sv" data-resourceId="att-m3"><dt><span class="qcontent" title="第3节 进阶实战">3</span></dt></dl>
+      </li></ul></div>
+      <video></video>
+    </body>
+  `, { url: 'https://wangda.chinamobile.com/#/study/course/detail/c-sv/6' });
+  try {
+    const win = dom.window;
+    win.app = {
+      _modules: {
+        'study/course/detail--c-sv': {
+          store: {
+            models: {
+              course: {
+                data: {
+                  id: 'c-sv',
+                  name: '单视频边界验证课',
+                  courseChapters: [{
+                    name: '第一章',
+                    courseChapterSections: [
+                      { id: 'sec-m1', name: '第1节 无字幕开场', attachmentId: 'att-m1' },
+                      { id: 'sec-m2', name: '第2节 核心架构', attachmentId: 'att-m2' },
+                      { id: 'sec-m3', name: '第3节 进阶实战', attachmentId: 'att-m3' },
+                    ],
+                  }],
+                },
+              },
+              trackList: {
+                data: [
+                  { attachmentId: 'att-m2', captionVtt: 'https://wangda.chinamobile.com/sub/sec-m2.vtt' },
+                  { attachmentId: 'att-m3', captionVtt: 'https://wangda.chinamobile.com/sub/sec-m3.vtt' },
+                ],
+              },
+            },
+          },
+        },
+      },
+    };
+    saveAiSettings(win, { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-sv', transport: 'fetch' });
+    let failLlm = false;
+    let llmCalls = 0;
+    const fakeFetch = async url => {
+      const u = String(url);
+      if (u.includes('sec-m2.vtt')) {
+        return { status: 200, text: async () => 'WEBVTT\n\n00:00:05.000 --> 00:00:15.000\n核心架构采用双活容灾设计保障业务连续性。\n' };
+      }
+      if (u.includes('sec-m3.vtt')) {
+        return { status: 200, text: async () => 'WEBVTT\n\n00:00:10.000 --> 00:00:30.000\n进阶实战聚焦全链路灰度发布与一键回滚策略。同时需要建立实时监控告警闭环指标体系以确保生产稳定。\n' };
+      }
+      if (!u.includes('api.deepseek.com')) {
+        return { status: 200, text: async () => '{}' };
+      }
+      llmCalls += 1;
+      if (failLlm) return { status: 429, text: async () => '{"error":{"message":"rate limit"}}' };
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                summary: `已完成单视频精读第${llmCalls}次总结。`,
+                keyPoints: [{ text: '通过工程实践确保系统稳定与高可用。', segId: 'S01', quote: '保障业务连续性' }],
+                outline: [{ name: '关键实践', points: [{ text: '落实标准操作与监控告警闭环。', segId: 'S01', quote: '保障业务连续性' }] }],
+                glossary: [],
+              }),
+            },
+          }],
+        }),
+      };
+    };
+    const svc = createKnowledgeService({ win, fetchFn: fakeFetch });
+
+    // 1. Opening captionless sec-m1 while sec-m2/sec-m3 are unchecked MUST NOT lock whole course as no-subtitle
+    const openM1 = await svc.analyze({ scope: 'section', sectionId: 'sec-m1', useAi: false, preferCacheOnOpen: true });
+    assert.equal(openM1.noSubtitle, true);
+    assert.equal(svc.getCourseArchiveSummary('c-sv'), null, '仅探测到单节无字幕而同课仍有未探测视频时不得写整课 no-subtitle 归档');
+
+    // 2. Decode sec-m3 first (pure section mode) -> unchecked sec-m2 must stay hasSubtitle: null (never washed to true)
+    const aiM3 = await svc.analyze({ scope: 'section', sectionId: 'sec-m3', useAi: true, forceRefresh: false });
+    assert.equal(aiM3.usedAi, true);
+    const archAfterM3 = svc.loadCourseArchive('c-sv');
+    assert.equal(archAfterM3.status, 'ai');
+    const secM2Stored = archAfterM3.courseData.sections.find(s => s.sectionId === 'sec-m2');
+    assert.equal(secM2Stored.hasSubtitle, null, '未探测视频落盘后 hasSubtitle 必须保持 null 而非洗白为 true');
+    assert.equal(secM2Stored.subtitleChecked, false);
+
+    // 3. Decode sec-m2 next -> merges in sectionIndex order [sec-m2, sec-m3] and preserves both AI sections
+    const aiM2 = await svc.analyze({ scope: 'section', sectionId: 'sec-m2', useAi: true, forceRefresh: false });
+    assert.equal(aiM2.usedAi, true);
+    const archAfterBoth = svc.loadCourseArchive('c-sv');
+    assert.deepEqual(archAfterBoth.tree.sections.map(s => s.sectionId), ['sec-m2', 'sec-m3'], '先解第3节再解第2节合并后仍应按 sectionIndex 排序');
+    assert.ok(archAfterBoth.tree.sections.every(s => s.mode === 'ai'));
+    const cleanCachedAt = archAfterBoth.cachedAt;
+
+    // 4. Subsequent failed fallback on sec-m2 MUST NOT pollute clean existing AI archive or overwrite cachedAt
+    failLlm = true;
+    const failedRegen = await svc.analyze({ scope: 'section', sectionId: 'sec-m2', useAi: true, forceRefresh: true });
+    assert.equal(failedRegen.usedAi, false);
+    assert.equal(failedRegen.fallback, true);
+    const archAfterFail = svc.loadCourseArchive('c-sv');
+    assert.equal(archAfterFail.status, 'ai');
+    assert.equal(archAfterFail.fallback, false, '单节失败降级不得污染已有干净 AI 归档的 fallback 状态');
+    assert.deepEqual(archAfterFail.failedSections, []);
+    assert.equal(archAfterFail.cachedAt, cleanCachedAt, '失败或本地回退不得篡改已有 AI 归档的 cachedAt');
+
+    // 5. Cross-course offline reopen AFTER clearing per-section LRU cache -> extracts AI section from archived.tree, aligns activeSectionId, respects "切换本地摘要", recalculates estimates, and hits cache on repeat AI click
+    svc.clearCache();
+    win.location.hash = '#/study/course/detail/c-other-page/6';
+    failLlm = false;
+    const beforeOfflineLlm = llmCalls;
+
+    const offlineDefault = await svc.analyze({ courseId: 'c-sv', scope: 'section', sectionId: null, useAi: false, preferCacheOnOpen: true });
+    assert.equal(offlineDefault.isArchivedView, true);
+    assert.equal(offlineDefault.usedAi, true, '清空单节 LRU 后仍应从归档树抽出单节 AI 讲义');
+    assert.equal(offlineDefault.tree.sections.length, 1);
+    assert.equal(offlineDefault.tree.activeSectionId, offlineDefault.tree.sections[0].sectionId, '归档视图 activeSectionId 必须与展示视频严格一致');
+
+    const offlineM2 = await svc.analyze({ courseId: 'c-sv', scope: 'section', sectionId: 'sec-m2', useAi: false, preferCacheOnOpen: true });
+    const offlineM3 = await svc.analyze({ courseId: 'c-sv', scope: 'section', sectionId: 'sec-m3', useAi: false, preferCacheOnOpen: true });
+    assert.equal(offlineM2.tree.activeSectionId, 'sec-m2');
+    assert.equal(offlineM3.tree.activeSectionId, 'sec-m3');
+    assert.notEqual(offlineM2.estimates.section.summaryText, offlineM3.estimates.section.summaryText, '跨课归档切换视频时应重算当前视频预估');
+
+    // Explicit "切换本地摘要" (useAi: false, preferCacheOnOpen: false) MUST switch to local summary
+    const switchedLocal = await svc.analyze({ courseId: 'c-sv', scope: 'section', sectionId: 'sec-m2', useAi: false, preferCacheOnOpen: false });
+    assert.equal(switchedLocal.usedAi, false, '跨课归档点击「切换本地摘要」必须返回本地摘要');
+    assert.equal(switchedLocal.tree.activeSectionId, 'sec-m2');
+
+    // Repeat "解读当前视频" (useAi: true, forceRefresh: false) hits archived AI with 0 LLM calls
+    const repeatAi = await svc.analyze({ courseId: 'c-sv', scope: 'section', sectionId: 'sec-m2', useAi: true, forceRefresh: false });
+    assert.equal(repeatAi.usedAi, true);
+    assert.equal(repeatAi.fromCache, true);
+    assert.equal(llmCalls, beforeOfflineLlm, '跨课归档对已有同模型 AI 讲义的视频再次点击解读应直接命中归档不重复请求 LLM');
   } finally {
     dom.window.close();
   }

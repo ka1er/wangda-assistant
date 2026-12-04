@@ -2713,30 +2713,36 @@ function listIndexedCourseIds(win, options = {}) {
 
 function wdKstCompactCourseData(courseData) {
   if (!courseData || typeof courseData !== 'object') return null;
-  const sections = (Array.isArray(courseData.sections) ? courseData.sections : []).map(sec => ({
-    sectionId: sec.sectionId || null,
-    sectionIndex: sec.sectionIndex || null,
-    chapterTitle: sec.chapterTitle || '',
-    title: sec.title || '课节',
-    active: Boolean(sec.active),
-    hasSubtitle: sec.hasSubtitle !== false,
-    subtitleChecked: Boolean(sec.subtitleChecked),
-    subtitleStatus: sec.subtitleStatus || (sec.hasSubtitle === false ? 'missing' : 'ready'),
-    subtitleReason: sec.subtitleReason || '',
-    source: sec.source || '',
-    segments: Array.isArray(sec.segments) ? sec.segments : (Array.isArray(sec.timeline) ? sec.timeline : []),
-    timeline: Array.isArray(sec.timeline) ? sec.timeline : (Array.isArray(sec.segments) ? sec.segments : []),
-  }));
+  const sections = (Array.isArray(courseData.sections) ? courseData.sections : []).map(sec => {
+    const segs = Array.isArray(sec.segments) ? sec.segments : (Array.isArray(sec.timeline) ? sec.timeline : []);
+    const hasSub = sec.hasSubtitle === false
+      ? false
+      : (segs.length > 0 ? true : (typeof sec.hasSubtitle === 'boolean' && sec.subtitleChecked ? sec.hasSubtitle : null));
+    return {
+      sectionId: sec.sectionId || null,
+      sectionIndex: sec.sectionIndex || null,
+      chapterTitle: sec.chapterTitle || '',
+      title: sec.title || '课节',
+      active: Boolean(sec.active),
+      hasSubtitle: hasSub,
+      subtitleChecked: Boolean(sec.subtitleChecked || segs.length > 0 || sec.hasSubtitle === false),
+      subtitleStatus: sec.subtitleStatus || (hasSub === false ? 'missing' : (hasSub === true ? 'ready' : 'pending')),
+      subtitleReason: sec.subtitleReason || '',
+      source: sec.source || '',
+      segments: segs,
+      timeline: Array.isArray(sec.timeline) ? sec.timeline : segs,
+    };
+  });
   return {
     courseId: courseData.courseId || null,
     title: courseData.title || '',
     activeSectionId: courseData.activeSectionId || sections[0]?.sectionId || null,
     captionedSections: Number.isFinite(courseData.captionedSections)
       ? courseData.captionedSections
-      : sections.filter(s => s.hasSubtitle !== false && s.segments.length > 0).length,
+      : sections.filter(s => s.hasSubtitle === true && s.segments.length > 0).length,
     hasAnySubtitle: typeof courseData.hasAnySubtitle === 'boolean'
       ? courseData.hasAnySubtitle
-      : sections.some(s => s.hasSubtitle !== false && s.segments.length > 0),
+      : sections.some(s => s.hasSubtitle === true && s.segments.length > 0),
     skippedNoSubtitleSections: Array.isArray(courseData.skippedNoSubtitleSections) ? courseData.skippedNoSubtitleSections : [],
     sections,
   };
@@ -2749,8 +2755,16 @@ function saveCourseGuideArchive(win, courseId, archive, options = {}) {
   }
   const existing = loadCourseGuideArchive(win, cid, options);
   const incomingTitle = String(archive.title || archive.courseTitle || archive.tree?.courseTitle || '').trim();
-  // Never downgrade an existing AI guide back to a silent local capture unless explicitly forced
-  if (existing && existing.status === 'ai' && archive.status !== 'ai' && options.allowDowngrade !== true) {
+  const incomingHasSub = typeof archive.hasSubtitle === 'boolean' ? archive.hasSubtitle : true;
+  const incomingIsAnyAi = incomingHasSub && (archive.status === 'ai' || archive.usedAi === true);
+  const incomingIsCleanAi = incomingHasSub && (archive.status === 'ai' || (archive.usedAi === true && archive.fallback !== true));
+  // Never downgrade an existing AI guide (or pollute a clean AI guide with fallback failure) unless explicitly forced
+  if (
+    existing
+    && existing.status === 'ai'
+    && options.allowDowngrade !== true
+    && (!incomingIsAnyAi || (!existing.fallback && !incomingIsCleanAi))
+  ) {
     const mergedMeta = {
       ...existing,
       title: incomingTitle || existing.title,
@@ -2766,11 +2780,11 @@ function saveCourseGuideArchive(win, courseId, archive, options = {}) {
   const sections = compactData?.sections || archive.tree?.sections || [];
   const captionedSections = Number.isFinite(archive.captionedSections)
     ? archive.captionedSections
-    : (Number.isFinite(compactData?.captionedSections) ? compactData.captionedSections : sections.filter(s => s.hasSubtitle !== false).length);
+    : (Number.isFinite(compactData?.captionedSections) ? compactData.captionedSections : sections.filter(s => s.hasSubtitle === true || (s.segments?.length || 0) > 0).length);
   const hasSubtitle = typeof archive.hasSubtitle === 'boolean' ? archive.hasSubtitle : captionedSections > 0;
   const status = !hasSubtitle
     ? 'no-subtitle'
-    : (archive.usedAi && !archive.fallback ? 'ai' : (archive.status === 'ai' || archive.usedAi ? 'ai' : 'local'));
+    : (archive.status === 'ai' || archive.usedAi ? 'ai' : 'local');
   const payload = {
     courseId: cid,
     title: incomingTitle || existing?.title || '课程导览',
@@ -9380,30 +9394,167 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
     return { title: '', subjectId: null, subjectTitle: '', route: '' };
   };
 
+  const mergeArchiveSections = (prevList, nextList, preferAi = false) => {
+    const prevArr = Array.isArray(prevList) ? prevList : [];
+    const nextArr = Array.isArray(nextList) ? nextList : [];
+    if (!prevArr.length) return nextArr;
+    if (!nextArr.length) return prevArr;
+    const keyOf = s => String(s?.sectionId || 'current');
+    const prevById = new Map(prevArr.filter(Boolean).map(s => [keyOf(s), s]));
+    const nextById = new Map(nextArr.filter(Boolean).map(s => [keyOf(s), s]));
+    const orderedIds = [];
+    const seen = new Set();
+    for (const s of [...prevArr, ...nextArr]) {
+      if (!s) continue;
+      const sid = keyOf(s);
+      if (!seen.has(sid)) { seen.add(sid); orderedIds.push(sid); }
+    }
+    const merged = orderedIds.map((sid, orderIdx) => {
+      const prev = prevById.get(sid);
+      const next = nextById.get(sid);
+      let chosen;
+      if (!prev) chosen = next;
+      else if (!next) chosen = prev;
+      else if (preferAi) {
+        if (next.mode === 'ai') chosen = next;
+        else if (prev.mode === 'ai') chosen = prev;
+        else {
+          const nextHasData = Boolean(next.hasSubtitle !== false && ((next.segments?.length || 0) > 0 || (next.timeline?.length || 0) > 0 || (next.keyPoints?.length || 0) > 0));
+          chosen = nextHasData ? next : prev;
+        }
+      } else {
+        const nextHasSub = Boolean((next.segments?.length || 0) > 0 || (next.cues?.length || 0) > 0);
+        const prevHasSub = Boolean((prev.segments?.length || 0) > 0 || (prev.cues?.length || 0) > 0);
+        if (nextHasSub) chosen = next;
+        else if (!next.subtitleChecked && (prevHasSub || prev.subtitleChecked || prev.hasSubtitle === false)) chosen = prev;
+        else chosen = next;
+      }
+      return { chosen, orderIdx };
+    });
+    merged.sort((a, b) => {
+      const ai = Number(a.chosen?.sectionIndex);
+      const bi = Number(b.chosen?.sectionIndex);
+      const aOk = Number.isFinite(ai) && ai > 0;
+      const bOk = Number.isFinite(bi) && bi > 0;
+      if (aOk && bOk && ai !== bi) return ai - bi;
+      return a.orderIdx - b.orderIdx;
+    });
+    return merged.map(item => item.chosen);
+  };
+
   const persistCourseArchive = ({ courseData, tree, markdown, estimates, usedAi, fallback, failedSections, provider, model, channel, cachedAt, meta = {} }) => {
     const cid = courseData?.courseId || tree?.courseId || meta.courseId || null;
     if (!cid || cid === 'unknown') return null;
+    const prev = loadCourseGuideArchive(win, cid, { gmStorage });
+    let mergedCourseData = courseData;
+    if (prev?.courseData && courseData) {
+      const mergedSecs = mergeArchiveSections(prev.courseData.sections, courseData.sections, false);
+      const captionedCount = mergedSecs.filter(s => (s?.segments?.length || 0) > 0 || (s?.cues?.length || 0) > 0).length;
+      mergedCourseData = {
+        ...prev.courseData,
+        ...courseData,
+        sections: mergedSecs,
+        captionedSections: Math.max(captionedCount, Number(courseData.captionedSections) || 0, Number(prev.courseData.captionedSections) || 0),
+        hasAnySubtitle: Boolean(captionedCount > 0 || courseData.hasAnySubtitle || prev.courseData.hasAnySubtitle),
+      };
+    }
+
+    const hasUncheckedSection = (mergedCourseData?.sections || []).some(s => s && !s.subtitleChecked && s.hasSubtitle !== false);
+    const mergedHasSubtitle = Boolean(mergedCourseData?.hasAnySubtitle || (mergedCourseData?.captionedSections || 0) > 0 || (tree && !tree.noSubtitle));
+    // Never lock an entire multi-video course as "no-subtitle" when only a captionless section was probed and other videos remain unchecked
+    if (!mergedHasSubtitle && hasUncheckedSection) {
+      return prev ? getCourseGuideSummary(win, cid, { gmStorage }) : null;
+    }
+
     const taskMeta = resolveTaskMetaForCourse(cid);
     const live = getLiveRouteInfo();
-    const res = saveCourseGuideArchive(win, cid, {
+    const baseMeta = {
       courseId: cid,
-      title: meta.title || courseData?.title || tree?.courseTitle || taskMeta.title || '课程导览',
+      title: meta.title || mergedCourseData?.title || tree?.courseTitle || prev?.title || taskMeta.title || '课程讲义',
       subjectId: meta.subjectId || taskMeta.subjectId || (live.courseId === cid ? live.subjectId : null),
       subjectTitle: meta.subjectTitle || taskMeta.subjectTitle || '',
       route: meta.route || taskMeta.route || (live.courseId === cid ? live.route : ''),
-      hasSubtitle: Boolean(courseData?.hasAnySubtitle || (courseData?.captionedSections || 0) > 0 || (tree && !tree.noSubtitle)),
-      captionedSections: Number.isFinite(courseData?.captionedSections) ? courseData.captionedSections : undefined,
-      usedAi: Boolean(usedAi),
-      fallback: Boolean(fallback),
-      failedSections: Array.isArray(failedSections) ? failedSections : [],
-      tree,
-      markdown,
-      courseData,
+    };
+
+    // Preserve existing clean AI archive intact when incoming run is local-only or a failed fallback; only merge newly captured subtitles
+    if (prev?.status === 'ai' && (!usedAi || (fallback && !prev.fallback))) {
+      const res = saveCourseGuideArchive(win, cid, {
+        ...baseMeta,
+        status: 'ai',
+        hasSubtitle: Boolean(prev.hasSubtitle || mergedHasSubtitle),
+        captionedSections: Number.isFinite(mergedCourseData?.captionedSections) ? mergedCourseData.captionedSections : prev.captionedSections,
+        usedAi: true,
+        fallback: Boolean(prev.fallback),
+        failedSections: Array.isArray(prev.failedSections) ? prev.failedSections : [],
+        tree: prev.tree,
+        markdown: prev.markdown,
+        courseData: mergedCourseData || prev.courseData,
+        estimates: prev.estimates || estimates,
+        provider: prev.provider,
+        model: prev.model,
+        channel: prev.channel,
+        cachedAt: prev.cachedAt,
+      }, { gmStorage });
+      if (res.ok) {
+        const summary = getCourseGuideSummary(win, cid, { gmStorage });
+        if (summary) {
+          capturedSessions.set(cid, summary.status);
+          emitArchiveChange(summary);
+        }
+        return summary;
+      }
+      return null;
+    }
+
+    let mergedTree = tree;
+    let mergedMarkdown = markdown;
+    let mergedUsedAi = Boolean(usedAi);
+    let mergedFallback = Boolean(fallback);
+    let mergedFailedSections = Array.isArray(failedSections) ? failedSections : [];
+    let mergedCachedAt = usedAi ? (Number(cachedAt) || Date.now()) : (prev?.cachedAt || cachedAt);
+    if (prev?.tree && tree && tree.scope === 'section') {
+      const mergedTreeSecs = mergeArchiveSections(prev.tree.sections, tree.sections, true);
+      const anyAi = mergedTreeSecs.some(s => s?.mode === 'ai');
+      const mergedScope = mergedTreeSecs.length > 1 ? 'course' : 'section';
+      mergedUsedAi = Boolean(usedAi || prev.usedAi || anyAi);
+      const allDoneAi = anyAi && mergedTreeSecs.every(s => s?.mode === 'ai' || s?.hasSubtitle === false);
+      mergedTree = {
+        ...prev.tree,
+        courseId: cid,
+        courseTitle: tree.courseTitle || prev.tree.courseTitle || baseMeta.title,
+        scope: mergedScope,
+        scopeLabel: buildScopeLabel(mergedScope, mergedTreeSecs),
+        activeSectionId: tree.activeSectionId || prev.tree.activeSectionId || mergedTreeSecs[0]?.sectionId || null,
+        mode: anyAi ? (allDoneAi ? 'ai' : 'ai-partial') : (tree.mode || prev.tree.mode),
+        overview: prev.tree.overview || tree.overview || mergedTreeSecs.find(s => s?.summary)?.summary || '',
+        hasAnySubtitle: Boolean(mergedHasSubtitle || prev.tree.hasAnySubtitle),
+        noSubtitle: Boolean(!mergedHasSubtitle && prev.tree.noSubtitle && tree.noSubtitle),
+        fallbackReason: usedAi && !fallback ? '' : (tree.fallbackReason || prev.tree.fallbackReason || ''),
+        failedSections: usedAi && !fallback ? [] : mergedFailedSections,
+        sections: mergedTreeSecs,
+      };
+      mergedMarkdown = buildKnowledgeMarkdown(mergedTree);
+      if (usedAi && !fallback) {
+        mergedFallback = false;
+        mergedFailedSections = [];
+      }
+    }
+
+    const res = saveCourseGuideArchive(win, cid, {
+      ...baseMeta,
+      hasSubtitle: mergedHasSubtitle,
+      captionedSections: Number.isFinite(mergedCourseData?.captionedSections) ? mergedCourseData.captionedSections : undefined,
+      usedAi: mergedUsedAi,
+      fallback: mergedFallback,
+      failedSections: mergedFailedSections,
+      tree: mergedTree,
+      markdown: mergedMarkdown,
+      courseData: mergedCourseData,
       estimates,
       provider,
       model,
       channel,
-      cachedAt,
+      cachedAt: mergedCachedAt,
     }, { gmStorage });
     if (res.ok) {
       const summary = getCourseGuideSummary(win, cid, { gmStorage });
@@ -9663,21 +9814,28 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
           };
           lastCourseData = data;
           clearSubtitleReuseCache();
-          const focusSecId = sectionId || data.activeSectionId || data.sections?.[0]?.sectionId || null;
-          const effectiveScope = sectionId && scope === 'section' ? 'section' : scope;
-          const estimates = archived.estimates || {
+          const secHasData = s => Boolean(s && s.hasSubtitle !== false && ((s.segments?.length || 0) > 0 || (s.cues?.length || 0) > 0));
+          const archivedAiSec = (archived.tree?.sections || []).find(s => s?.mode === 'ai' && s?.hasSubtitle !== false && s?.sectionId);
+          const activeSecIfCaptioned = data.activeSectionId
+            ? (data.sections || []).find(s => String(s?.sectionId || '') === String(data.activeSectionId) && secHasData(s))
+            : null;
+          const firstCaptionedSec = (data.sections || []).find(secHasData);
+          const focusSecId = sectionId || archivedAiSec?.sectionId || activeSecIfCaptioned?.sectionId || firstCaptionedSec?.sectionId || data.activeSectionId || data.sections?.[0]?.sectionId || null;
+          const effectiveScope = scope === 'course' ? 'course' : 'section';
+          const estimates = {
             section: estimateKnowledgeTokens({ ...data, activeSectionId: focusSecId }, 'section'),
-            course: estimateKnowledgeTokens(data, 'course'),
+            course: archived.estimates?.course || estimateKnowledgeTokens(data, 'course'),
           };
           const currentSettings = loadAiSettings(win, { gmStorage });
 
           if (!archived.hasSubtitle) {
             const zero = buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId });
+            const baseTree = effectiveScope === 'section' ? zero.tree : (archived.tree || zero.tree);
             return {
               courseData: data,
               estimates,
-              tree: archived.tree || zero.tree,
-              markdown: archived.markdown || zero.markdown,
+              tree: focusSecId ? { ...baseTree, activeSectionId: focusSecId } : baseTree,
+              markdown: effectiveScope === 'section' ? zero.markdown : (archived.markdown || zero.markdown),
               usedAi: false,
               fallback: false,
               noSubtitle: true,
@@ -9690,13 +9848,71 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
             };
           }
 
+          const wantsArchivedCachedAi = !forceRefresh && (useAi || (!useAi && preferCacheOnOpen));
+          if (effectiveScope === 'section' && focusSecId && wantsArchivedCachedAi) {
+            const secCached = findCachedForData(data, 'section', focusSecId, useAi ? currentSettings : null);
+            if (secCached) {
+              return {
+                courseData: data,
+                estimates,
+                tree: { ...secCached.hit.tree, activeSectionId: focusSecId },
+                markdown: secCached.hit.markdown || '',
+                usedAi: Boolean(secCached.hit.usedAi),
+                fallback: Boolean(secCached.hit.fallback),
+                noSubtitle: false,
+                skippedNoSubtitleSections: secCached.hit.tree?.skippedNoSubtitleSections || [],
+                failedSections: secCached.hit.failedSections || [],
+                channel: secCached.hit.channel || null,
+                fromCache: true,
+                cachedAt: secCached.hit.cachedAt || archived.cachedAt || archived.updatedAt,
+                cacheKey: secCached.key,
+                isArchivedView: true,
+                courseRoute: archived.route || '',
+              };
+            }
+            const archivedSec = (archived.tree?.sections || []).find(s => String(s?.sectionId || 'current') === String(focusSecId));
+            const providerMatches = !useAi
+              || ((!archived.provider || !currentSettings.provider || archived.provider === currentSettings.provider)
+                && (!archived.model || !currentSettings.model || archived.model === currentSettings.model));
+            if (archivedSec && archivedSec.mode === 'ai' && archivedSec.hasSubtitle !== false && providerMatches) {
+              const singleTree = {
+                ...archived.tree,
+                scope: 'section',
+                scopeLabel: buildScopeLabel('section', [archivedSec]),
+                activeSectionId: focusSecId,
+                mode: 'ai',
+                overview: archivedSec.summary || archived.tree.overview || '',
+                courseKeyPoints: [],
+                noSubtitle: false,
+                sections: [archivedSec],
+              };
+              return {
+                courseData: data,
+                estimates,
+                tree: singleTree,
+                markdown: buildKnowledgeMarkdown(singleTree),
+                usedAi: true,
+                fallback: false,
+                noSubtitle: false,
+                skippedNoSubtitleSections: [],
+                failedSections: [],
+                channel: archived.channel || null,
+                fromCache: true,
+                cachedAt: archived.cachedAt || archived.updatedAt,
+                isArchivedView: true,
+                courseRoute: archived.route || '',
+              };
+            }
+          }
+
           if (!useAi || (!forceRefresh && preferCacheOnOpen)) {
-            if (!useAi && effectiveScope === 'section' && focusSecId && !archived.usedAi) {
+            if (effectiveScope === 'section' && focusSecId) {
               const zeroSec = buildZeroAiGuide(data, { scope: 'section', sectionId: focusSecId });
               return {
                 courseData: data,
                 estimates,
                 ...zeroSec,
+                tree: { ...zeroSec.tree, activeSectionId: focusSecId },
                 usedAi: false,
                 fallback: false,
                 noSubtitle: Boolean(zeroSec.tree?.noSubtitle),
@@ -9708,10 +9924,11 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
                 courseRoute: archived.route || '',
               };
             }
+            const courseTree = archived.tree || buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId }).tree;
             return {
               courseData: data,
               estimates,
-              tree: archived.tree || buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId }).tree,
+              tree: focusSecId ? { ...courseTree, activeSectionId: focusSecId } : courseTree,
               markdown: archived.markdown || '',
               usedAi: Boolean(archived.usedAi || archived.status === 'ai' || archived.tree?.mode === 'ai'),
               fallback: Boolean(archived.fallback),
@@ -9771,8 +9988,8 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
           };
         }
 
-        const effectiveScope = sectionId && scope === 'section' ? 'section' : scope;
-        const collectScope = preferCacheOnOpen && !sectionId ? 'course' : effectiveScope;
+        const effectiveScope = scope === 'course' ? 'course' : 'section';
+        const collectScope = effectiveScope;
         let data;
         if (useAi && !forceRefresh && canReuseCourseData(live.courseId, collectScope, sectionId)) {
           data = sectionId ? { ...lastCourseData, activeSectionId: sectionId } : lastCourseData;
@@ -9794,7 +10011,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
         if (!forceRefresh && targetScopeHasSubtitle && (useAi || preferCacheOnOpen)) {
           const cached = findCachedForData(
             data,
-            useAi ? effectiveScope : (sectionId ? 'section' : null),
+            effectiveScope,
             focusSecId,
             useAi ? currentSettings : null,
           );
@@ -10918,7 +11135,7 @@ function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, maxConcu
       btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = 'wd-sec-guide-btn';
-      btn.textContent = 'AI 导览';
+      btn.textContent = 'AI 讲义';
       btn.addEventListener('mousedown', stopAll);
       btn.addEventListener('pointerdown', stopAll);
       btn.addEventListener('click', ev => {
@@ -10937,8 +11154,8 @@ function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, maxConcu
     btn.dataset.wdGuideState = state;
     btn.disabled = !isEnabled;
     btn.setAttribute('aria-disabled', String(!isEnabled));
-    btn.setAttribute('aria-label', isEnabled ? '打开课节 AI 导览' : (tooltip || WD_NO_SUBTITLE_TOOLTIP));
-    btn.title = isEnabled ? '打开本课节 AI 导览（总结 / 时间轴 / 问答 / 出题）' : '';
+    btn.setAttribute('aria-label', isEnabled ? '打开当前视频 AI 讲义' : (tooltip || WD_NO_SUBTITLE_TOOLTIP));
+    btn.title = isEnabled ? '打开当前视频 AI 讲义（总结 / 原字幕对照 / 问答 / 自测）' : '';
 
     if (!isEnabled && tooltip) {
       if (!tip) {
@@ -11189,11 +11406,11 @@ function mountSubjectCourseGuideBadges({ win, getCourseSummary, onOpenCourse } =
       }
       btn.dataset.wdCourseGuide = courseId;
       btn.dataset.wdGuideState = state;
-      if (btn.textContent !== 'AI 导览') btn.textContent = 'AI 导览';
+      if (btn.textContent !== 'AI 讲义') btn.textContent = 'AI 讲义';
       btn.disabled = !isEnabled;
       btn.setAttribute('aria-disabled', String(!isEnabled));
-      btn.setAttribute('aria-label', isEnabled ? `回看《${title || '本课'}》AI 导览` : tooltip);
-      btn.title = isEnabled ? (state === 'ai' ? '已有 AI 精读导览，点击直接回溯' : '已有本地讲义留底，点击直接回溯') : '';
+      btn.setAttribute('aria-label', isEnabled ? `回看《${title || '本课'}》AI 讲义` : tooltip);
+      btn.title = isEnabled ? (state === 'ai' ? '已有 AI 精读讲义，点击直接回溯' : '已有本地讲义留底，点击直接回溯') : '';
       if (!isEnabled && tooltip) {
         if (!tip) {
           tip = doc.createElement('span');
@@ -12309,9 +12526,9 @@ function createPanel(win, controller, version, knowledge = null) {
   const guidesPane = element('div', '', body); guidesPane.className = 'panel-pane'; guidesPane.dataset.panelPane = 'guides'; guidesPane.hidden = true;
   const guidesLiveCard = element('div', '', guidesPane); guidesLiveCard.className = 'guides-live-card'; guidesLiveCard.dataset.guidesLiveCard = '';
   const guidesLiveInfo = element('div', '', guidesLiveCard); guidesLiveInfo.className = 'guides-live-info';
-  const guidesLiveLabel = element('span', '当前页面课程', guidesLiveInfo); guidesLiveLabel.className = 'guides-live-label';
-  const guidesLiveTitle = element('span', '打开当前课程导览', guidesLiveInfo); guidesLiveTitle.className = 'guides-live-title';
-  const guideTrigger = button('knowledge-open', '打开导览', guidesLiveCard, () => openKnowledgeModal(), false);
+  const guidesLiveLabel = element('span', '当前页面视频', guidesLiveInfo); guidesLiveLabel.className = 'guides-live-label';
+  const guidesLiveTitle = element('span', '打开当前视频讲义', guidesLiveInfo); guidesLiveTitle.className = 'guides-live-title';
+  const guideTrigger = button('knowledge-open', '打开讲义', guidesLiveCard, () => openKnowledgeModal(), false);
   guideTrigger.className = 'soft';
   const guidesHeadRow = element('div', '', guidesPane); guidesHeadRow.className = 'headline';
   element('h2', '课程讲义库', guidesHeadRow);
@@ -13172,7 +13389,6 @@ function createPanel(win, controller, version, knowledge = null) {
   let kgViewingCourseId = null;
   let kgActiveTab = 'quick';
   let kgRunning = false;
-  let kgLastScope = 'course';
   let kgLastUsedAi = false;
   let kgMapRenderedFor = null;
   let silentCaptureTimer = null;
@@ -13184,18 +13400,18 @@ function createPanel(win, controller, version, knowledge = null) {
     const cid = courseId ? String(courseId) : '';
     const summary = cid ? (kg.getCourseArchiveSummary?.(cid) || null) : null;
     if (summary?.status === 'no-subtitle') {
-      return { state: 'no-subtitle', enabled: false, label: 'AI 导览', tooltip: WD_NO_SUBTITLE_TOOLTIP, summary };
+      return { state: 'no-subtitle', enabled: false, label: 'AI 讲义', tooltip: WD_NO_SUBTITLE_TOOLTIP, summary };
     }
     if (summary?.status === 'ai') {
-      return { state: 'ai', enabled: true, label: 'AI 导览', tooltip: '', title: '已有 AI 精读导览，点击直接回溯', summary };
+      return { state: 'ai', enabled: true, label: 'AI 讲义', tooltip: '', title: '已有 AI 精读讲义，点击直接回溯', summary };
     }
     if (summary?.status === 'local') {
-      return { state: 'local', enabled: true, label: 'AI 导览', tooltip: '', title: '已有本地讲义留底，点击直接回溯', summary };
+      return { state: 'local', enabled: true, label: 'AI 讲义', tooltip: '', title: '已有本地讲义留底，点击直接回溯', summary };
     }
     if (isLive) {
-      return { state: 'live', enabled: true, label: 'AI 导览', tooltip: '', title: '打开当前课程 AI 导览', summary: null };
+      return { state: 'live', enabled: true, label: 'AI 讲义', tooltip: '', title: '打开当前视频 AI 讲义', summary: null };
     }
-    return { state: 'pending', enabled: false, label: 'AI 导览', tooltip: WD_PENDING_GUIDE_TOOLTIP, summary: null };
+    return { state: 'pending', enabled: false, label: 'AI 讲义', tooltip: WD_PENDING_GUIDE_TOOLTIP, summary: null };
   };
 
   const createCourseGuideBadge = parent => {
@@ -13204,7 +13420,7 @@ function createPanel(win, controller, version, knowledge = null) {
     wrap.dataset.courseGuideWrap = '';
     const stopEv = ev => { ev.preventDefault(); ev.stopPropagation(); };
     wrap.addEventListener('click', stopEv);
-    const btn = element('button', 'AI 导览', wrap);
+    const btn = element('button', 'AI 讲义', wrap);
     btn.type = 'button';
     btn.className = 'course-guide-btn';
     btn.dataset.courseGuideBtn = '';
@@ -13213,7 +13429,7 @@ function createPanel(win, controller, version, knowledge = null) {
       ev.stopPropagation();
       if (btn.disabled) return;
       const cid = btn.dataset.guideCourseId || null;
-      if (cid) void openKnowledgeModal({ courseId: cid, scope: 'course', initialTab: 'quick' });
+      if (cid) void openKnowledgeModal({ courseId: cid, initialTab: 'quick' });
     });
     const tip = element('span', '', wrap);
     tip.className = 'course-guide-tip';
@@ -13233,7 +13449,7 @@ function createPanel(win, controller, version, knowledge = null) {
     badge.btn.textContent = info.label;
     badge.btn.disabled = !info.enabled;
     badge.btn.setAttribute('aria-disabled', String(!info.enabled));
-    badge.btn.setAttribute('aria-label', info.enabled ? (info.title || '打开课程 AI 导览') : info.tooltip);
+    badge.btn.setAttribute('aria-label', info.enabled ? (info.title || '打开 AI 讲义') : info.tooltip);
     badge.btn.title = info.enabled ? (info.title || '') : '';
     badge.tip.textContent = info.tooltip || '';
     badge.tip.hidden = info.enabled || !info.tooltip;
@@ -13258,8 +13474,8 @@ function createPanel(win, controller, version, knowledge = null) {
     const liveCourseObj = liveCid
       ? latest.tasks.flatMap(t => t.courses || []).find(c => String(c.id) === String(liveCid))
       : (activeTask?.courses.find(c => c.id === latest.currentCourseId) || null);
-    const liveTitle = liveCourseObj?.title || (liveCid ? '当前打开的课程' : '打开当前页面课程导览');
-    guidesLiveLabel.textContent = liveCid ? '当前页面课程' : '当前课程';
+    const liveTitle = liveCourseObj?.title || (liveCid ? '当前正在观看的视频' : '打开当前视频讲义');
+    guidesLiveLabel.textContent = liveCid ? '当前页面视频' : '当前视频';
     guidesLiveTitle.textContent = liveTitle;
     guidesLiveTitle.title = liveTitle;
     guidesLiveCard.hidden = false;
@@ -13775,25 +13991,19 @@ function createPanel(win, controller, version, knowledge = null) {
     titleEl.className = 'kg-source-callout-title';
     titleEl.dataset.kgSourceCalloutTitle = '';
 
-    const captionedSecs = (Array.isArray(tree?.sections) ? tree.sections : []).filter(s => s && s.hasSubtitle !== false);
-    const focusSec = captionedSecs.find(s => String(s.sectionId) === String(kgFocusSectionId || tree?.activeSectionId || '')) || captionedSecs[0] || null;
-    const preferSectionCallout = Boolean(!isFallback && hasKey && kgLastScope === 'course' && captionedSecs.length > 1 && focusSec);
-
     let descText = '';
     if (isPartial) {
-      const detail = failedList.slice(0, 2).map(f => `《${f.title || '课节'}》（${f.reason || '调用失败'}）`).join('、');
+      const detail = failedList.slice(0, 2).map(f => `《${f.title || '视频'}》（${f.reason || '调用失败'}）`).join('、');
       descText = detail
-        ? `${detail}${failedList.length > 2 ? ` 等 ${failedList.length} 节` : ''}已改用本地摘要，其余课节为 AI 生成。`
-        : (tree.fallbackReason || '部分课节 AI 解读失败，已局部改用本地摘要。');
+        ? `${detail}${failedList.length > 2 ? ` 等 ${failedList.length} 节` : ''}已改用本地摘要，其余部分为 AI 生成。`
+        : (tree.fallbackReason || '部分内容 AI 解读失败，已局部降级为本地摘要。');
     } else if (isFallback) {
       const rawReason = String(failedList[0]?.reason || tree.fallbackReason || 'AI 调用失败').trim();
       descText = rawReason.startsWith('降级原因') ? rawReason : `降级原因：${rawReason}`;
     } else if (!hasKey) {
-      descText = '当前尚未配置 API Key，下方内容由本地字幕规则提炼（不消耗 token）；配置后即可使用 AI 解读。';
-    } else if (preferSectionCallout) {
-      descText = `已检测到本地 AI 配置，当前展示为默认本地摘要（0 token）；点「AI 解读本节」可快速解读当前节，或「解读全课」并行分析全部 ${captionedSecs.length} 节。`;
+      descText = '当前尚未配置 API Key，下方内容由本地字幕规则提炼（不消耗 token）；配置后即可使用 AI 解读当前视频。';
     } else {
-      descText = '已检测到本地 AI 配置，当前展示为默认本地摘要（0 token）；点击「立即 AI 解读」即可生成完整讲解。';
+      descText = '已检测到本地 AI 配置，当前展示为本地速览（0 token）；点击「解读当前视频」即可生成完整 AI 讲义。';
     }
     const descEl = element('div', descText, bodyBox);
     descEl.className = 'kg-source-callout-desc';
@@ -13801,21 +14011,10 @@ function createPanel(win, controller, version, knowledge = null) {
 
     const actions = element('div', '', callout); actions.className = 'kg-source-callout-actions';
     if (!isFallback && hasKey) {
-      if (preferSectionCallout) {
-        const runSecBtn = element('button', 'AI 解读本节', actions);
-        runSecBtn.type = 'button'; runSecBtn.className = 'kg-mini-btn primary';
-        runSecBtn.dataset.action = 'kg-callout-run-ai';
-        runSecBtn.addEventListener('click', () => runKnowledge({ scope: 'section', sectionId: focusSec.sectionId, useAi: true, forceRefresh: false }));
-        const runCourseBtn = element('button', `解读全课（${captionedSecs.length}节）`, actions);
-        runCourseBtn.type = 'button'; runCourseBtn.className = 'kg-mini-btn ghost';
-        runCourseBtn.dataset.action = 'kg-callout-run-course';
-        runCourseBtn.addEventListener('click', () => runKnowledge({ scope: 'course', sectionId: focusSec.sectionId, useAi: true, forceRefresh: false }));
-      } else {
-        const runAiBtn = element('button', '立即 AI 解读', actions);
-        runAiBtn.type = 'button'; runAiBtn.className = 'kg-mini-btn primary';
-        runAiBtn.dataset.action = 'kg-callout-run-ai';
-        runAiBtn.addEventListener('click', () => runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }));
-      }
+      const runAiBtn = element('button', '解读当前视频', actions);
+      runAiBtn.type = 'button'; runAiBtn.className = 'kg-mini-btn primary';
+      runAiBtn.dataset.action = 'kg-callout-run-ai';
+      runAiBtn.addEventListener('click', () => runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }));
       const cfgBtn = element('button', '前往 AI 设置', actions);
       cfgBtn.type = 'button'; cfgBtn.className = 'kg-mini-btn ghost';
       cfgBtn.dataset.action = 'kg-callout-settings';
@@ -13829,7 +14028,7 @@ function createPanel(win, controller, version, knowledge = null) {
         const retryBtn = element('button', '重试 AI 解读', actions);
         retryBtn.type = 'button'; retryBtn.className = 'kg-mini-btn ghost';
         retryBtn.dataset.action = 'kg-callout-retry-ai';
-        retryBtn.addEventListener('click', () => runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: true }));
+        retryBtn.addEventListener('click', () => runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: true }));
       }
     }
   };
@@ -14296,13 +14495,6 @@ function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
-  const hasAnyCourseSubtitleCandidate = () => {
-    const raw = Array.isArray(kgLastResult?.courseData?.sections) ? kgLastResult.courseData.sections : [];
-    if (!raw.length) return false;
-    if ((kgLastResult?.courseData?.captionedSections || 0) > 0) return true;
-    return raw.some(s => s.hasSubtitle === true || (!s.subtitleChecked && s.hasSubtitle !== false));
-  };
-
   const syncSectionPicker = () => {
     if (!kgModal) return;
     const list = getAllCourseSections();
@@ -14310,7 +14502,7 @@ function createPanel(win, controller, version, knowledge = null) {
     kgModal.secPicker.replaceChildren();
     for (const sec of list) {
       const noSubTag = sec.hasSubtitle === false ? ' [无字幕]' : '';
-      const opt = element('option', `${sec.sectionIndex || ''}${sec.sectionIndex ? '. ' : ''}${sec.title || '课节'}${noSubTag}`, kgModal.secPicker);
+      const opt = element('option', `${sec.sectionIndex || ''}${sec.sectionIndex ? '. ' : ''}${sec.title || '视频'}${noSubTag}`, kgModal.secPicker);
       opt.value = String(sec.sectionId || 'current');
     }
     if (focused) {
@@ -14339,18 +14531,13 @@ function createPanel(win, controller, version, knowledge = null) {
     if (!kgModal) return;
     const focused = resolveFocusedSection();
     const focusedHasSub = sectionHasSubtitle(focused);
-    const courseCanAnalyze = hasAnyCourseSubtitleCandidate();
-    const noSubTip = '本课无字幕：该课节没有 AI 字幕，无法生成时间轴导览/问答/出题';
-    const courseNoSubTip = '本课无字幕：整门课未检测到可用 AI 字幕';
+    const noSubTip = '本视频无字幕：当前视频没有 AI 字幕，无法生成 AI 讲义、问答与出题';
 
     kgModal.secAiBtn.disabled = kgRunning || !focusedHasSub;
-    kgModal.secAiBtn.title = !focusedHasSub ? noSubTip : '仅使用 AI 分析当前选中的课节';
+    kgModal.secAiBtn.title = !focusedHasSub ? noSubTip : '使用 AI 解读当前选中的视频';
     kgModal.quizAiBtn.disabled = kgRunning || kgQuizBusy || !focusedHasSub;
-    kgModal.quizAiBtn.title = !focusedHasSub ? noSubTip : '依据当前课节字幕用 AI 出题';
-    kgModal.courseAiBtn.disabled = kgRunning || !courseCanAnalyze;
-    kgModal.courseAiBtn.title = !courseCanAnalyze ? courseNoSubTip : '按课节分段分析整门课（自动跳过无字幕课节）';
-    const canRegen = kgLastScope === 'section' ? focusedHasSub : courseCanAnalyze;
-    kgModal.regenBtn.disabled = kgRunning || !canRegen;
+    kgModal.quizAiBtn.title = !focusedHasSub ? noSubTip : '依据当前视频字幕用 AI 出题';
+    kgModal.regenBtn.disabled = kgRunning || !focusedHasSub;
     const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
     kgModal.qaInput.disabled = kgQaBusy || !focusedHasSub;
     kgModal.qaSendBtn.disabled = kgQaBusy || !hasKey || !focusedHasSub;
@@ -14881,18 +15068,18 @@ function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
-  const openKnowledgeModal = async ({ courseId = null, targetSectionId = null, scope = null, initialTab = 'quick' } = {}) => {
+  const openKnowledgeModal = async ({ courseId = null, targetSectionId = null, initialTab = 'quick' } = {}) => {
     if (!kgModal) {
       kgModalSessionId += 1;
       const backdrop = document.createElement('div');
       backdrop.className = 'kg-backdrop';
       backdrop.dataset.knowledgeModal = '';
       root.insertBefore(backdrop, toastStack);
-      const dialog = element('div', '', backdrop); dialog.className = 'kg-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-label', '课程知识点导览与导图');
+      const dialog = element('div', '', backdrop); dialog.className = 'kg-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-label', '视频 AI 讲义与导图');
       const head = element('div', '', dialog); head.className = 'kg-head';
       const headTop = element('div', '', head); headTop.className = 'kg-head-top';
       const titleWrap = element('div', '', headTop); titleWrap.className = 'kg-title-wrap';
-      const kgTitle = element('h2', 'AI 导览', titleWrap); kgTitle.dataset.kgTitle = '';
+      const kgTitle = element('h2', 'AI 讲义', titleWrap); kgTitle.dataset.kgTitle = '';
       const kgBadge = element('span', '本地摘要（未使用 AI）', titleWrap); kgBadge.className = 'kg-badge'; kgBadge.dataset.tone = 'local'; kgBadge.dataset.kgMode = '';
       const kgScopeBadge = element('span', '', titleWrap); kgScopeBadge.className = 'kg-badge'; kgScopeBadge.dataset.tone = 'scope'; kgScopeBadge.dataset.kgScope = ''; kgScopeBadge.hidden = true;
       const kgCacheBadge = element('span', '', titleWrap); kgCacheBadge.className = 'kg-badge'; kgCacheBadge.dataset.tone = 'cache'; kgCacheBadge.dataset.kgCache = ''; kgCacheBadge.hidden = true;
@@ -14935,7 +15122,7 @@ function createPanel(win, controller, version, knowledge = null) {
       const mapFitTopBtn = button('kg-map-fit', '适应画布', mapControls, () => kgMapHandle?.fit?.(), false); mapFitTopBtn.className = 'soft';
       const mapZoomInBtn = button('kg-map-zoom-in', '+', mapControls, () => kgMapHandle?.zoomIn?.(), false); mapZoomInBtn.title = '放大画布';
       const secPickerWrap = element('div', '', row2Right); secPickerWrap.className = 'kg-sec-picker-wrap'; secPickerWrap.hidden = true;
-      const secPicker = element('select', '', secPickerWrap); secPicker.className = 'kg-sec-picker'; secPicker.dataset.kgSectionPicker = ''; secPicker.setAttribute('aria-label', '选择当前查看与问答的课节');
+      const secPicker = element('select', '', secPickerWrap); secPicker.className = 'kg-sec-picker'; secPicker.dataset.kgSectionPicker = ''; secPicker.setAttribute('aria-label', '选择当前查看与提问的视频');
       secPicker.addEventListener('change', async () => {
         if (kgRunning || kgQaBusy || kgQuizBusy) {
           syncSectionPicker();
@@ -14947,17 +15134,16 @@ function createPanel(win, controller, version, knowledge = null) {
         kgActiveChatSessionId = null;
         await runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: false, preferCacheOnOpen: true });
       });
-      const secAiBtn = button('kg-ai-section', 'AI 解读本节', row2Right, () => runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }), false); secAiBtn.className = 'primary';
+      const secAiBtn = button('kg-ai-section', '解读当前视频', row2Right, () => runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }), false); secAiBtn.className = 'primary';
       const abortBtn = button('kg-abort', '停止', row2Right, () => { kg.abort(); kgQaAbort?.abort?.(); kgQuizAbort?.abort?.(); }, false); abortBtn.className = 'danger'; abortBtn.hidden = true;
 
       const moreMenu = element('details', '', row2Right); moreMenu.className = 'kg-more-menu'; moreMenu.dataset.kgMoreMenu = '';
       element('summary', '更多 ▾', moreMenu);
       const morePanel = element('div', '', moreMenu); morePanel.className = 'kg-more-panel';
       const closeMore = () => { moreMenu.open = false; };
-      const courseAiBtn = button('kg-ai-course', 'AI 解读全课', morePanel, () => { closeMore(); return runKnowledge({ scope: 'course', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }); }, false);
       const quizAiBtn = button('kg-ai-quiz', '生成自测题', morePanel, () => { closeMore(); return runSectionQuiz({ forceRefresh: false }); }, false);
-      const zeroBtn = button('kg-zero-ai', '切换本地摘要', morePanel, () => { closeMore(); return runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: false, forceRefresh: false }); }, false); zeroBtn.title = '切换为本地字幕规则摘要（不消耗 AI token）';
-      const regenBtn = button('kg-regenerate', '重新生成', morePanel, () => { closeMore(); return runKnowledge({ scope: kgLastScope, sectionId: kgFocusSectionId, useAi: true, forceRefresh: true }); }, false); regenBtn.hidden = true;
+      const zeroBtn = button('kg-zero-ai', '切换本地摘要', morePanel, () => { closeMore(); return runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: false, forceRefresh: false }); }, false); zeroBtn.title = '切换为本地字幕规则摘要（不消耗 AI token）';
+      const regenBtn = button('kg-regenerate', '重新生成', morePanel, () => { closeMore(); return runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: true }); }, false); regenBtn.hidden = true;
       element('div', '', morePanel).className = 'kg-more-sep';
       const fitBtn = button('kg-fit', '导图自适应', morePanel, () => { closeMore(); kgMapHandle?.fit?.(); }, false);
       const copyMdBtn = button('kg-copy-md', '复制 Markdown', morePanel, async () => {
@@ -14978,10 +15164,10 @@ function createPanel(win, controller, version, knowledge = null) {
         const blob = new win.Blob([fullMd], { type: 'text/markdown;charset=utf-8' });
         const url = win.URL.createObjectURL(blob);
         const a = document.createElement('a');
-        const safeName = String(kgLastResult.tree?.courseTitle || '课程导览').replace(/[\\/:*?"<>|\x00-\x1f]+/gu, '_').slice(0, 60);
-        a.href = url; a.download = `${safeName}-知识点导览.md`; a.click();
+        const safeName = String(kgLastResult.tree?.courseTitle || 'AI讲义').replace(/[\\/:*?"<>|\x00-\x1f]+/gu, '_').slice(0, 60);
+        a.href = url; a.download = `${safeName}-AI讲义.md`; a.click();
         win.URL.revokeObjectURL(url);
-        showToast({ message: `已导出 ${safeName}-知识点导览.md`, duration: 2600, scope: 'modal' });
+        showToast({ message: `已导出 ${safeName}-AI讲义.md`, duration: 2600, scope: 'modal' });
       }, false);
 
       dialog.addEventListener('click', ev => {
@@ -15104,7 +15290,7 @@ function createPanel(win, controller, version, knowledge = null) {
       };
       win.addEventListener('keydown', kgEscHandler);
 
-      kgModal = { backdrop, dialog, workspace, kgTitle, kgBadge, kgScopeBadge, kgCacheBadge, zeroBtn, secAiBtn, courseAiBtn, quizAiBtn, regenBtn, abortBtn, mapControls, secPickerWrap, secPicker, metaFold, metaSummary, estimateBar, progressTrack, progressFill, banner, subDiagWrap, subDiagPre, tabButtons, fitBtn, quickPane, detailPane, quizPane, mapPane, svg, engineFoot, mdPane, mdPre, marginEvidence, evidenceEmpty, evidenceSlot, qaDock, qaTitle, qaSessionSelect, qaNewSessionBtn, qaToggleBtn, qaClearBtn, qaNoSub, qaNoAi, qaThread, qaInput, qaSendBtn };
+      kgModal = { backdrop, dialog, workspace, kgTitle, kgBadge, kgScopeBadge, kgCacheBadge, zeroBtn, secAiBtn, quizAiBtn, regenBtn, abortBtn, mapControls, secPickerWrap, secPicker, metaFold, metaSummary, estimateBar, progressTrack, progressFill, banner, subDiagWrap, subDiagPre, tabButtons, fitBtn, quickPane, detailPane, quizPane, mapPane, svg, engineFoot, mdPane, mdPre, marginEvidence, evidenceEmpty, evidenceSlot, qaDock, qaTitle, qaSessionSelect, qaNewSessionBtn, qaToggleBtn, qaClearBtn, qaNoSub, qaNoAi, qaThread, qaInput, qaSendBtn };
     } else {
       kgModalSessionId += 1;
       kg.abort();
@@ -15125,8 +15311,7 @@ function createPanel(win, controller, version, knowledge = null) {
     kgFocusSectionId = targetSectionId || null;
     kgActiveChatSessionId = null;
     kgActiveTab = initialTab || 'quick';
-    const openScope = scope || (targetSectionId ? 'section' : 'course');
-    await runKnowledge({ courseId: kgViewingCourseId, scope: openScope, sectionId: targetSectionId, useAi: false, preferCacheOnOpen: true });
+    await runKnowledge({ courseId: kgViewingCourseId, scope: 'section', sectionId: targetSectionId, useAi: false, preferCacheOnOpen: true });
   };
   const setKgBanner = (text, tone = 'warn') => {
     if (!kgModal) return;
@@ -15160,7 +15345,6 @@ function createPanel(win, controller, version, knowledge = null) {
     if (!kgModal) return;
     kgModal.zeroBtn.disabled = active;
     kgModal.secAiBtn.disabled = active;
-    kgModal.courseAiBtn.disabled = active;
     kgModal.quizAiBtn.disabled = active;
     kgModal.regenBtn.disabled = active;
     syncKgAbortControls();
@@ -15182,7 +15366,7 @@ function createPanel(win, controller, version, knowledge = null) {
     const reqSeq = ++kgAnalyzeSeq;
     if (courseId) kgViewingCourseId = String(courseId);
     setKgBusy(true);
-    const startBanner = useAi ? (forceRefresh ? '正在重新请求 AI 生成结构化学习卡片…' : '正在读取课程字幕并生成 AI 学习卡片…') : '正在读取课程字幕并加载速览…';
+    const startBanner = useAi ? (forceRefresh ? '正在重新解读当前视频…' : '正在读取字幕并解读当前视频…') : '正在读取当前视频字幕并加载速览…';
     setKgBanner(startBanner, 'info');
     startKgProgress(startBanner);
     if (!kgModal.quickPane.children.length) {
@@ -15202,27 +15386,13 @@ function createPanel(win, controller, version, knowledge = null) {
             ? '（思考中）'
             : (p.receivedChars > 0 ? `（已接收 ${p.receivedChars} 字）` : '');
           if (p.stage === 'section') {
-            let msg = '';
-            let ratio = null;
-            if (p.total > 1) {
-              const activeHint = p.activeCount > 1
-                ? `（${p.activeCount} 节并行）`
-                : (p.title ? ` ${p.title}` : '');
-              msg = `AI 并行解读 ${p.done}/${p.total}${activeHint}${streamSuffix}`.trim();
-              ratio = Math.min(0.88, (p.done + Math.min(0.85, (p.activeCount || 1) * 0.35)) / p.total);
-            } else {
-              msg = `AI 解读本节：${p.title || '当前课节'}${streamSuffix}`.trim();
-              ratio = p.receivedChars > 0 ? Math.min(0.85, 0.2 + p.receivedChars / 1800) : null;
-            }
+            const msg = `正在解读当前视频：${p.title || '当前视频'}${streamSuffix}`.trim();
+            const ratio = p.receivedChars > 0 ? Math.min(0.85, 0.2 + p.receivedChars / 1800) : null;
             updateKgProgress(ratio, msg);
             setKgBanner(formatProgressBanner(msg), 'info');
           } else if (p.stage === 'section-aggregate') {
-            const msg = `${p.title || '正在收敛长课节要点…'}${streamSuffix}`;
-            updateKgProgress(p.total > 1 ? Math.min(0.88, (p.done + 0.5) / p.total) : 0.84, msg);
-            setKgBanner(formatProgressBanner(msg), 'info');
-          } else if (p.stage === 'aggregate') {
-            const msg = `${p.title || '正在聚合整门课知识地图与总览…'}${streamSuffix}`;
-            updateKgProgress(0.92, msg);
+            const msg = `${p.title || '正在收敛当前视频要点…'}${streamSuffix}`;
+            updateKgProgress(0.84, msg);
             setKgBanner(formatProgressBanner(msg), 'info');
           }
         },
@@ -15230,12 +15400,11 @@ function createPanel(win, controller, version, knowledge = null) {
       if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
       kgLastResult = result;
       if (result.courseData?.courseId) kgViewingCourseId = String(result.courseData.courseId);
-      kgLastScope = result.tree?.scope || scope;
       kgLastUsedAi = Boolean(result.usedAi);
       if (sectionId) kgFocusSectionId = String(sectionId);
       else if (!kgFocusSectionId && result.tree?.activeSectionId) kgFocusSectionId = String(result.tree.activeSectionId);
 
-      kgModal.kgTitle.textContent = result.tree?.courseTitle || '课程知识点导览';
+      kgModal.kgTitle.textContent = result.tree?.courseTitle || '视频 AI 讲义';
       const isViewNoSubtitle = Boolean(result.noSubtitle || result.tree?.noSubtitle);
       if (isViewNoSubtitle) {
         kgModal.kgBadge.textContent = '本课无字幕';
@@ -15252,15 +15421,14 @@ function createPanel(win, controller, version, knowledge = null) {
       }
       const scopeText = result.tree?.scopeLabel || '';
       kgModal.kgScopeBadge.textContent = result.isArchivedView ? '历史归档' : scopeText;
-      kgModal.kgScopeBadge.hidden = !result.isArchivedView && (!scopeText || kgLastScope === 'course');
+      kgModal.kgScopeBadge.hidden = !result.isArchivedView && !scopeText;
       const cacheClock = result.fromCache ? formatCacheClock(result.cachedAt) : '';
       kgModal.kgCacheBadge.hidden = !result.fromCache;
       kgModal.kgCacheBadge.textContent = result.fromCache ? `本地缓存${cacheClock ? ` · ${cacheClock}` : ''}` : '';
       kgModal.regenBtn.hidden = !(result.fromCache || result.usedAi);
 
       kgModal.estimateBar.replaceChildren();
-      if (result.estimates?.section) element('div', `当前课节预估：${result.estimates.section.summaryText}`, kgModal.estimateBar);
-      if (result.estimates?.course) element('div', `整门课程预估：${result.estimates.course.summaryText}`, kgModal.estimateBar);
+      if (result.estimates?.section) element('div', `当前视频预估：${result.estimates.section.summaryText}`, kgModal.estimateBar);
       const notices = [];
       if (isViewNoSubtitle) {
         notices.push('本课无字幕 · 已禁用 AI 分析、问答与出题');
@@ -15323,9 +15491,9 @@ function createPanel(win, controller, version, knowledge = null) {
       if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
       if (kgModal.quickPane.querySelector('[data-kg-skeleton]')) {
         kgModal.quickPane.replaceChildren();
-        element('p', '导览加载失败，请重试或查看上方提示。', kgModal.quickPane).className = 'muted';
+        element('p', '讲义加载失败，请重试或查看上方提示。', kgModal.quickPane).className = 'muted';
       }
-      setKgBanner(`导览生成异常：${err?.message || err}`, 'warn');
+      setKgBanner(`讲义生成异常：${err?.message || err}`, 'warn');
     } finally {
       if (reqModalSid === kgModalSessionId && reqSeq === kgAnalyzeSeq) {
         setKgBusy(false);
@@ -15698,12 +15866,12 @@ function createPanel(win, controller, version, knowledge = null) {
     win,
     pageWin: kg.getPageWin?.() || win,
     httpGet: kg.httpGetSubtitle || null,
-    onOpenSection: ({ sectionId, courseId }) => openKnowledgeModal({ courseId: courseId || getLiveCourseId(), targetSectionId: sectionId, scope: 'section', initialTab: 'quick' }),
+    onOpenSection: ({ sectionId, courseId }) => openKnowledgeModal({ courseId: courseId || getLiveCourseId(), targetSectionId: sectionId, initialTab: 'quick' }),
   });
   const subjectGuideEntries = mountSubjectCourseGuideBadges({
     win,
     getCourseSummary: cid => kg.getCourseArchiveSummary?.(cid) || null,
-    onOpenCourse: ({ courseId }) => openKnowledgeModal({ courseId, scope: 'course', initialTab: 'quick' }),
+    onOpenCourse: ({ courseId }) => openKnowledgeModal({ courseId, initialTab: 'quick' }),
   });
   const unsubscribeArchive = typeof kg.onArchiveChange === 'function'
     ? kg.onArchiveChange(() => {

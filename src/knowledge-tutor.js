@@ -965,7 +965,7 @@ export function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, m
       btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = 'wd-sec-guide-btn';
-      btn.textContent = 'AI 导览';
+      btn.textContent = 'AI 讲义';
       btn.addEventListener('mousedown', stopAll);
       btn.addEventListener('pointerdown', stopAll);
       btn.addEventListener('click', ev => {
@@ -984,8 +984,8 @@ export function mountSectionGuideButtons({ win, pageWin = win, httpGet = null, m
     btn.dataset.wdGuideState = state;
     btn.disabled = !isEnabled;
     btn.setAttribute('aria-disabled', String(!isEnabled));
-    btn.setAttribute('aria-label', isEnabled ? '打开课节 AI 导览' : (tooltip || WD_NO_SUBTITLE_TOOLTIP));
-    btn.title = isEnabled ? '打开本课节 AI 导览（总结 / 时间轴 / 问答 / 出题）' : '';
+    btn.setAttribute('aria-label', isEnabled ? '打开当前视频 AI 讲义' : (tooltip || WD_NO_SUBTITLE_TOOLTIP));
+    btn.title = isEnabled ? '打开当前视频 AI 讲义（总结 / 原字幕对照 / 问答 / 自测）' : '';
 
     if (!isEnabled && tooltip) {
       if (!tip) {
@@ -1236,11 +1236,11 @@ export function mountSubjectCourseGuideBadges({ win, getCourseSummary, onOpenCou
       }
       btn.dataset.wdCourseGuide = courseId;
       btn.dataset.wdGuideState = state;
-      if (btn.textContent !== 'AI 导览') btn.textContent = 'AI 导览';
+      if (btn.textContent !== 'AI 讲义') btn.textContent = 'AI 讲义';
       btn.disabled = !isEnabled;
       btn.setAttribute('aria-disabled', String(!isEnabled));
-      btn.setAttribute('aria-label', isEnabled ? `回看《${title || '本课'}》AI 导览` : tooltip);
-      btn.title = isEnabled ? (state === 'ai' ? '已有 AI 精读导览，点击直接回溯' : '已有本地讲义留底，点击直接回溯') : '';
+      btn.setAttribute('aria-label', isEnabled ? `回看《${title || '本课'}》AI 讲义` : tooltip);
+      btn.title = isEnabled ? (state === 'ai' ? '已有 AI 精读讲义，点击直接回溯' : '已有本地讲义留底，点击直接回溯') : '';
       if (!isEnabled && tooltip) {
         if (!tip) {
           tip = doc.createElement('span');

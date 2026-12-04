@@ -2671,30 +2671,167 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
     return { title: '', subjectId: null, subjectTitle: '', route: '' };
   };
 
+  const mergeArchiveSections = (prevList, nextList, preferAi = false) => {
+    const prevArr = Array.isArray(prevList) ? prevList : [];
+    const nextArr = Array.isArray(nextList) ? nextList : [];
+    if (!prevArr.length) return nextArr;
+    if (!nextArr.length) return prevArr;
+    const keyOf = s => String(s?.sectionId || 'current');
+    const prevById = new Map(prevArr.filter(Boolean).map(s => [keyOf(s), s]));
+    const nextById = new Map(nextArr.filter(Boolean).map(s => [keyOf(s), s]));
+    const orderedIds = [];
+    const seen = new Set();
+    for (const s of [...prevArr, ...nextArr]) {
+      if (!s) continue;
+      const sid = keyOf(s);
+      if (!seen.has(sid)) { seen.add(sid); orderedIds.push(sid); }
+    }
+    const merged = orderedIds.map((sid, orderIdx) => {
+      const prev = prevById.get(sid);
+      const next = nextById.get(sid);
+      let chosen;
+      if (!prev) chosen = next;
+      else if (!next) chosen = prev;
+      else if (preferAi) {
+        if (next.mode === 'ai') chosen = next;
+        else if (prev.mode === 'ai') chosen = prev;
+        else {
+          const nextHasData = Boolean(next.hasSubtitle !== false && ((next.segments?.length || 0) > 0 || (next.timeline?.length || 0) > 0 || (next.keyPoints?.length || 0) > 0));
+          chosen = nextHasData ? next : prev;
+        }
+      } else {
+        const nextHasSub = Boolean((next.segments?.length || 0) > 0 || (next.cues?.length || 0) > 0);
+        const prevHasSub = Boolean((prev.segments?.length || 0) > 0 || (prev.cues?.length || 0) > 0);
+        if (nextHasSub) chosen = next;
+        else if (!next.subtitleChecked && (prevHasSub || prev.subtitleChecked || prev.hasSubtitle === false)) chosen = prev;
+        else chosen = next;
+      }
+      return { chosen, orderIdx };
+    });
+    merged.sort((a, b) => {
+      const ai = Number(a.chosen?.sectionIndex);
+      const bi = Number(b.chosen?.sectionIndex);
+      const aOk = Number.isFinite(ai) && ai > 0;
+      const bOk = Number.isFinite(bi) && bi > 0;
+      if (aOk && bOk && ai !== bi) return ai - bi;
+      return a.orderIdx - b.orderIdx;
+    });
+    return merged.map(item => item.chosen);
+  };
+
   const persistCourseArchive = ({ courseData, tree, markdown, estimates, usedAi, fallback, failedSections, provider, model, channel, cachedAt, meta = {} }) => {
     const cid = courseData?.courseId || tree?.courseId || meta.courseId || null;
     if (!cid || cid === 'unknown') return null;
+    const prev = loadCourseGuideArchive(win, cid, { gmStorage });
+    let mergedCourseData = courseData;
+    if (prev?.courseData && courseData) {
+      const mergedSecs = mergeArchiveSections(prev.courseData.sections, courseData.sections, false);
+      const captionedCount = mergedSecs.filter(s => (s?.segments?.length || 0) > 0 || (s?.cues?.length || 0) > 0).length;
+      mergedCourseData = {
+        ...prev.courseData,
+        ...courseData,
+        sections: mergedSecs,
+        captionedSections: Math.max(captionedCount, Number(courseData.captionedSections) || 0, Number(prev.courseData.captionedSections) || 0),
+        hasAnySubtitle: Boolean(captionedCount > 0 || courseData.hasAnySubtitle || prev.courseData.hasAnySubtitle),
+      };
+    }
+
+    const hasUncheckedSection = (mergedCourseData?.sections || []).some(s => s && !s.subtitleChecked && s.hasSubtitle !== false);
+    const mergedHasSubtitle = Boolean(mergedCourseData?.hasAnySubtitle || (mergedCourseData?.captionedSections || 0) > 0 || (tree && !tree.noSubtitle));
+    // Never lock an entire multi-video course as "no-subtitle" when only a captionless section was probed and other videos remain unchecked
+    if (!mergedHasSubtitle && hasUncheckedSection) {
+      return prev ? getCourseGuideSummary(win, cid, { gmStorage }) : null;
+    }
+
     const taskMeta = resolveTaskMetaForCourse(cid);
     const live = getLiveRouteInfo();
-    const res = saveCourseGuideArchive(win, cid, {
+    const baseMeta = {
       courseId: cid,
-      title: meta.title || courseData?.title || tree?.courseTitle || taskMeta.title || '课程导览',
+      title: meta.title || mergedCourseData?.title || tree?.courseTitle || prev?.title || taskMeta.title || '课程讲义',
       subjectId: meta.subjectId || taskMeta.subjectId || (live.courseId === cid ? live.subjectId : null),
       subjectTitle: meta.subjectTitle || taskMeta.subjectTitle || '',
       route: meta.route || taskMeta.route || (live.courseId === cid ? live.route : ''),
-      hasSubtitle: Boolean(courseData?.hasAnySubtitle || (courseData?.captionedSections || 0) > 0 || (tree && !tree.noSubtitle)),
-      captionedSections: Number.isFinite(courseData?.captionedSections) ? courseData.captionedSections : undefined,
-      usedAi: Boolean(usedAi),
-      fallback: Boolean(fallback),
-      failedSections: Array.isArray(failedSections) ? failedSections : [],
-      tree,
-      markdown,
-      courseData,
+    };
+
+    // Preserve existing clean AI archive intact when incoming run is local-only or a failed fallback; only merge newly captured subtitles
+    if (prev?.status === 'ai' && (!usedAi || (fallback && !prev.fallback))) {
+      const res = saveCourseGuideArchive(win, cid, {
+        ...baseMeta,
+        status: 'ai',
+        hasSubtitle: Boolean(prev.hasSubtitle || mergedHasSubtitle),
+        captionedSections: Number.isFinite(mergedCourseData?.captionedSections) ? mergedCourseData.captionedSections : prev.captionedSections,
+        usedAi: true,
+        fallback: Boolean(prev.fallback),
+        failedSections: Array.isArray(prev.failedSections) ? prev.failedSections : [],
+        tree: prev.tree,
+        markdown: prev.markdown,
+        courseData: mergedCourseData || prev.courseData,
+        estimates: prev.estimates || estimates,
+        provider: prev.provider,
+        model: prev.model,
+        channel: prev.channel,
+        cachedAt: prev.cachedAt,
+      }, { gmStorage });
+      if (res.ok) {
+        const summary = getCourseGuideSummary(win, cid, { gmStorage });
+        if (summary) {
+          capturedSessions.set(cid, summary.status);
+          emitArchiveChange(summary);
+        }
+        return summary;
+      }
+      return null;
+    }
+
+    let mergedTree = tree;
+    let mergedMarkdown = markdown;
+    let mergedUsedAi = Boolean(usedAi);
+    let mergedFallback = Boolean(fallback);
+    let mergedFailedSections = Array.isArray(failedSections) ? failedSections : [];
+    let mergedCachedAt = usedAi ? (Number(cachedAt) || Date.now()) : (prev?.cachedAt || cachedAt);
+    if (prev?.tree && tree && tree.scope === 'section') {
+      const mergedTreeSecs = mergeArchiveSections(prev.tree.sections, tree.sections, true);
+      const anyAi = mergedTreeSecs.some(s => s?.mode === 'ai');
+      const mergedScope = mergedTreeSecs.length > 1 ? 'course' : 'section';
+      mergedUsedAi = Boolean(usedAi || prev.usedAi || anyAi);
+      const allDoneAi = anyAi && mergedTreeSecs.every(s => s?.mode === 'ai' || s?.hasSubtitle === false);
+      mergedTree = {
+        ...prev.tree,
+        courseId: cid,
+        courseTitle: tree.courseTitle || prev.tree.courseTitle || baseMeta.title,
+        scope: mergedScope,
+        scopeLabel: buildScopeLabel(mergedScope, mergedTreeSecs),
+        activeSectionId: tree.activeSectionId || prev.tree.activeSectionId || mergedTreeSecs[0]?.sectionId || null,
+        mode: anyAi ? (allDoneAi ? 'ai' : 'ai-partial') : (tree.mode || prev.tree.mode),
+        overview: prev.tree.overview || tree.overview || mergedTreeSecs.find(s => s?.summary)?.summary || '',
+        hasAnySubtitle: Boolean(mergedHasSubtitle || prev.tree.hasAnySubtitle),
+        noSubtitle: Boolean(!mergedHasSubtitle && prev.tree.noSubtitle && tree.noSubtitle),
+        fallbackReason: usedAi && !fallback ? '' : (tree.fallbackReason || prev.tree.fallbackReason || ''),
+        failedSections: usedAi && !fallback ? [] : mergedFailedSections,
+        sections: mergedTreeSecs,
+      };
+      mergedMarkdown = buildKnowledgeMarkdown(mergedTree);
+      if (usedAi && !fallback) {
+        mergedFallback = false;
+        mergedFailedSections = [];
+      }
+    }
+
+    const res = saveCourseGuideArchive(win, cid, {
+      ...baseMeta,
+      hasSubtitle: mergedHasSubtitle,
+      captionedSections: Number.isFinite(mergedCourseData?.captionedSections) ? mergedCourseData.captionedSections : undefined,
+      usedAi: mergedUsedAi,
+      fallback: mergedFallback,
+      failedSections: mergedFailedSections,
+      tree: mergedTree,
+      markdown: mergedMarkdown,
+      courseData: mergedCourseData,
       estimates,
       provider,
       model,
       channel,
-      cachedAt,
+      cachedAt: mergedCachedAt,
     }, { gmStorage });
     if (res.ok) {
       const summary = getCourseGuideSummary(win, cid, { gmStorage });
@@ -2954,21 +3091,28 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
           };
           lastCourseData = data;
           clearSubtitleReuseCache();
-          const focusSecId = sectionId || data.activeSectionId || data.sections?.[0]?.sectionId || null;
-          const effectiveScope = sectionId && scope === 'section' ? 'section' : scope;
-          const estimates = archived.estimates || {
+          const secHasData = s => Boolean(s && s.hasSubtitle !== false && ((s.segments?.length || 0) > 0 || (s.cues?.length || 0) > 0));
+          const archivedAiSec = (archived.tree?.sections || []).find(s => s?.mode === 'ai' && s?.hasSubtitle !== false && s?.sectionId);
+          const activeSecIfCaptioned = data.activeSectionId
+            ? (data.sections || []).find(s => String(s?.sectionId || '') === String(data.activeSectionId) && secHasData(s))
+            : null;
+          const firstCaptionedSec = (data.sections || []).find(secHasData);
+          const focusSecId = sectionId || archivedAiSec?.sectionId || activeSecIfCaptioned?.sectionId || firstCaptionedSec?.sectionId || data.activeSectionId || data.sections?.[0]?.sectionId || null;
+          const effectiveScope = scope === 'course' ? 'course' : 'section';
+          const estimates = {
             section: estimateKnowledgeTokens({ ...data, activeSectionId: focusSecId }, 'section'),
-            course: estimateKnowledgeTokens(data, 'course'),
+            course: archived.estimates?.course || estimateKnowledgeTokens(data, 'course'),
           };
           const currentSettings = loadAiSettings(win, { gmStorage });
 
           if (!archived.hasSubtitle) {
             const zero = buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId });
+            const baseTree = effectiveScope === 'section' ? zero.tree : (archived.tree || zero.tree);
             return {
               courseData: data,
               estimates,
-              tree: archived.tree || zero.tree,
-              markdown: archived.markdown || zero.markdown,
+              tree: focusSecId ? { ...baseTree, activeSectionId: focusSecId } : baseTree,
+              markdown: effectiveScope === 'section' ? zero.markdown : (archived.markdown || zero.markdown),
               usedAi: false,
               fallback: false,
               noSubtitle: true,
@@ -2981,13 +3125,71 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
             };
           }
 
+          const wantsArchivedCachedAi = !forceRefresh && (useAi || (!useAi && preferCacheOnOpen));
+          if (effectiveScope === 'section' && focusSecId && wantsArchivedCachedAi) {
+            const secCached = findCachedForData(data, 'section', focusSecId, useAi ? currentSettings : null);
+            if (secCached) {
+              return {
+                courseData: data,
+                estimates,
+                tree: { ...secCached.hit.tree, activeSectionId: focusSecId },
+                markdown: secCached.hit.markdown || '',
+                usedAi: Boolean(secCached.hit.usedAi),
+                fallback: Boolean(secCached.hit.fallback),
+                noSubtitle: false,
+                skippedNoSubtitleSections: secCached.hit.tree?.skippedNoSubtitleSections || [],
+                failedSections: secCached.hit.failedSections || [],
+                channel: secCached.hit.channel || null,
+                fromCache: true,
+                cachedAt: secCached.hit.cachedAt || archived.cachedAt || archived.updatedAt,
+                cacheKey: secCached.key,
+                isArchivedView: true,
+                courseRoute: archived.route || '',
+              };
+            }
+            const archivedSec = (archived.tree?.sections || []).find(s => String(s?.sectionId || 'current') === String(focusSecId));
+            const providerMatches = !useAi
+              || ((!archived.provider || !currentSettings.provider || archived.provider === currentSettings.provider)
+                && (!archived.model || !currentSettings.model || archived.model === currentSettings.model));
+            if (archivedSec && archivedSec.mode === 'ai' && archivedSec.hasSubtitle !== false && providerMatches) {
+              const singleTree = {
+                ...archived.tree,
+                scope: 'section',
+                scopeLabel: buildScopeLabel('section', [archivedSec]),
+                activeSectionId: focusSecId,
+                mode: 'ai',
+                overview: archivedSec.summary || archived.tree.overview || '',
+                courseKeyPoints: [],
+                noSubtitle: false,
+                sections: [archivedSec],
+              };
+              return {
+                courseData: data,
+                estimates,
+                tree: singleTree,
+                markdown: buildKnowledgeMarkdown(singleTree),
+                usedAi: true,
+                fallback: false,
+                noSubtitle: false,
+                skippedNoSubtitleSections: [],
+                failedSections: [],
+                channel: archived.channel || null,
+                fromCache: true,
+                cachedAt: archived.cachedAt || archived.updatedAt,
+                isArchivedView: true,
+                courseRoute: archived.route || '',
+              };
+            }
+          }
+
           if (!useAi || (!forceRefresh && preferCacheOnOpen)) {
-            if (!useAi && effectiveScope === 'section' && focusSecId && !archived.usedAi) {
+            if (effectiveScope === 'section' && focusSecId) {
               const zeroSec = buildZeroAiGuide(data, { scope: 'section', sectionId: focusSecId });
               return {
                 courseData: data,
                 estimates,
                 ...zeroSec,
+                tree: { ...zeroSec.tree, activeSectionId: focusSecId },
                 usedAi: false,
                 fallback: false,
                 noSubtitle: Boolean(zeroSec.tree?.noSubtitle),
@@ -2999,10 +3201,11 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
                 courseRoute: archived.route || '',
               };
             }
+            const courseTree = archived.tree || buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId }).tree;
             return {
               courseData: data,
               estimates,
-              tree: archived.tree || buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId }).tree,
+              tree: focusSecId ? { ...courseTree, activeSectionId: focusSecId } : courseTree,
               markdown: archived.markdown || '',
               usedAi: Boolean(archived.usedAi || archived.status === 'ai' || archived.tree?.mode === 'ai'),
               fallback: Boolean(archived.fallback),
@@ -3062,8 +3265,8 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
           };
         }
 
-        const effectiveScope = sectionId && scope === 'section' ? 'section' : scope;
-        const collectScope = preferCacheOnOpen && !sectionId ? 'course' : effectiveScope;
+        const effectiveScope = scope === 'course' ? 'course' : 'section';
+        const collectScope = effectiveScope;
         let data;
         if (useAi && !forceRefresh && canReuseCourseData(live.courseId, collectScope, sectionId)) {
           data = sectionId ? { ...lastCourseData, activeSectionId: sectionId } : lastCourseData;
@@ -3085,7 +3288,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
         if (!forceRefresh && targetScopeHasSubtitle && (useAi || preferCacheOnOpen)) {
           const cached = findCachedForData(
             data,
-            useAi ? effectiveScope : (sectionId ? 'section' : null),
+            effectiveScope,
             focusSecId,
             useAi ? currentSettings : null,
           );
