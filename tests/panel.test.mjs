@@ -11,7 +11,7 @@ function fixture(overrides = {}) {
   const calls = []; let listener;
   const emit = patch => { Object.assign(state, patch); listener(state); };
   const controller = { getState: () => structuredClone(state), subscribe: fn => { listener = fn; return () => {}; } };
-  for (const name of ['search', 'chooseCandidate', 'collectDraft', 'setSelection', 'setTaskMode', 'recheckCompleted', 'refreshTask', 'removeTask', 'clearCompletedTasks', 'start', 'pause', 'retry', 'skipCurrent', 'draftSetSelection', 'discardDraft', 'selectCourses']) controller[name] = async (...args) => { calls.push([name, ...args]); return true; };
+  for (const name of ['search', 'chooseCandidate', 'collectDraft', 'setSelection', 'setTaskMode', 'recheckCompleted', 'refreshTask', 'removeTask', 'clearCompletedTasks', 'start', 'pause', 'leaveLearning', 'retry', 'skipCurrent', 'draftSetSelection', 'discardDraft', 'selectCourses']) controller[name] = async (...args) => { calls.push([name, ...args]); return true; };
   controller.addDraft = async () => { calls.push(['addDraft']); emit({ tasks: [...state.tasks, task()], draft: null, candidates: [] }); return true; };
   controller.moveTask = async (id, index) => { calls.push(['moveTask', id, index]); const tasks = [...state.tasks]; tasks.splice(index, 0, ...tasks.splice(tasks.findIndex(t => t.id === id), 1)); emit({ tasks }); return true; };
   controller.diagnose = () => { calls.push(['diagnose']); return { kind: 'home', courses: 0 }; };
@@ -268,7 +268,7 @@ test('已完成卡片和单任务隐藏排序控件，非归属页隐藏退出�
   assert.equal(f.root.querySelector('[data-task-id="done"] .sort-actions').hidden, true);
   const leaveBtn = f.root.querySelector('[data-action="stop-learning"]');
   assert.equal(leaveBtn.hidden, false); assert.equal(leaveBtn.textContent, '退出学习页');
-  await f.click('stop-learning'); assert.deepEqual(f.calls.at(-1), ['pause']); f.close();
+  await f.click('stop-learning'); assert.deepEqual(f.calls.at(-1), ['leaveLearning']); f.close();
 });
 
 test('等待平台确认阶段和媒体结束后超时原因在面板清晰可见', async () => {

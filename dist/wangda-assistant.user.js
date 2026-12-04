@@ -1385,17 +1385,19 @@ function createController(options) {
     clearMediaHealth('runner-stop');
     status = complete ? 'complete' : 'paused';
     message = text;
+    let leaveOk = true;
     if (wasRunning && ownsCurrentLearningPage()) {
       try {
         if (!playbackAttention || leave) pauseOwnedMedia('runner-stop');
         if (leave) {
-          if (adapter.leaveLearning(task.subject.route) === false) message += ' 页面操作未能完成，请手动停止学习。';
+          if (adapter.leaveLearning(task.subject.route) === false) { message += ' 页面操作未能完成，请手动停止学习。'; leaveOk = false; }
           else lastOwnedPage = null;
         }
-      } catch { message += ' 页面操作未能完成，请手动停止学习。'; }
+      } catch { message += ' 页面操作未能完成，请手动停止学习。'; leaveOk = false; }
     }
     release();
     emit();
+    return leaveOk;
   };
   const storageError = error => { blocked = true; stop(error.message?.includes('本地') || error.message?.includes('存储') ? error.message : '本地存储读写失败，已停止。', true); return false; };
   const verify = (requireLease = held) => {
@@ -1658,14 +1660,48 @@ function createController(options) {
     if (!page.relearn?.manualRequired || !(matchesCourse(page, current) || (page.kind === 'course-relearn' && page.courseId === current.id) || (['subject', 'subject-relearn'].includes(page.kind) && page.subjectId === task.subject.id))) return false;
     stop(`遇到“重新学习”提示。${page.relearn.reason} 处理后请手动继续队列。`); notify(message); return true;
   };
+  const syncCompletedFromSubjectPage = () => {
+    let page;
+    try { page = adapter.read(); } catch { return false; }
+    if (page?.kind !== 'subject' || page.relearn?.manualRequired || !page.subjectId || !Array.isArray(page.courses) || !page.courses.length) return false;
+    const item = record?.tasks.find(entry => entry.subject?.id === page.subjectId && validPage(page, entry.subject));
+    if (!item) return false;
+    const liveById = new Map(page.courses.map(course => [course.id, course]));
+    let changed = false;
+    for (const course of item.courses) {
+      const live = liveById.get(course.id);
+      if (!live || live.status !== 'completed') continue;
+      if (!['learning', 'not-started'].includes(course.status) || item.recheck?.includes(course.id) || item.skipped.includes(course.id)) continue;
+      course.status = 'completed';
+      if (course.selected && (item.scope === 'all' || course.required) && !item.done.includes(course.id)) {
+        item.done.push(course.id);
+      }
+      if (problem?.taskId === item.id && problem.courseId === course.id) problem = null;
+      changed = true;
+    }
+    return changed;
+  };
   const start = async (preferred = null, initiator = null) => {
     if (!editable() || !record || !record.tasks.length) return tell('请先添加专区任务。');
     const preferredTask = preferred && record.tasks.find(item => item.id === preferred.taskId);
     const preferredCourse = queue(preferredTask).find(course => course.id === preferred.courseId && course.selected && !isDone(preferredTask, course.id) && !preferredTask.skipped.includes(course.id));
-    const entry = preferredCourse ? { item: preferredTask, course: preferredCourse } : nextEntry();
+    let entry = preferredCourse ? { item: preferredTask, course: preferredCourse } : nextEntry();
     if (!entry || !entry.item.subject) return tell(record.tasks.some(item => item.skipped.length) ? '仍有跳过课程未完成，请重试。' : '请勾选尚未核对的课程。');
     const token = generation;
     if (!await acquire() || token !== generation || !held || !verify()) return false;
+    if (!preferred && syncCompletedFromSubjectPage()) {
+      entry = nextEntry();
+      if (!entry || !entry.item.subject) {
+        if (!persist()) return false;
+        if (record.tasks.some(item => item.skipped.length)) {
+          stop('其他课程已核对，仍有跳过课程未完成，请重试。');
+          return false;
+        }
+        stop('所选课程已全部完成。', false, true);
+        notify('所选课程已完成。');
+        return true;
+      }
+    }
     record.activeTaskId = entry.item.id; task = entry.item; task.current = entry.course.id; problem = null; currentSectionTitle = ''; currentPlayback = null;
     playbackAttention = null;
     gesturePlayback = ['panel-continue', 'panel-retry'].includes(initiator) ? { initiator } : null;
@@ -1680,15 +1716,23 @@ function createController(options) {
     return true;
   };
   const pause = async () => {
+    if (destroyed) return false;
     playbackAttention = null;
-    if (status !== 'running' && status !== 'preparing' && ownsCurrentLearningPage()) {
+    stop('已暂停，继续学习需手动点击开始。', false);
+    return true;
+  };
+  const leaveLearning = async () => {
+    if (destroyed) return false;
+    playbackAttention = null;
+    if (status === 'running') return stop('已暂停，继续学习需手动点击开始。', true);
+    if (status !== 'preparing' && ownsCurrentLearningPage()) {
       try {
-        pauseOwnedMedia('assistant-paused');
+        pauseOwnedMedia('assistant-leave');
         if (adapter.leaveLearning(task.subject.route) === false) { stop('页面未能停止，请手动退出学习页。'); return false; }
         lastOwnedPage = null;
       } catch { stop('页面未能停止，请手动退出学习页。'); return false; }
     }
-    stop('已暂停，继续学习需手动点击开始。', true);
+    stop('已暂停，继续学习需手动点击开始。', false);
     return true;
   };
   const rememberPlaybackAttention = (page, trigger) => {
@@ -2202,6 +2246,8 @@ function createController(options) {
     if (event === 'route') {
       observePlayback(detail);
       if (playbackAttention && detail.route !== playbackAttention.route) playbackAttention = null;
+      if (lastOwnedPage && detail.route !== lastOwnedPage.route) lastOwnedPage = null;
+      if (!destroyed && status !== 'running') emit();
       return;
     }
     if (event === 'visibility') refreshVisibility();
@@ -2223,7 +2269,7 @@ function createController(options) {
   return {
     getState, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     search, chooseCandidate, collectDraft, draftSetSelection, selectCourses, addDraft, discardDraft, setSelection, setTaskMode, recheckCompleted, refreshTask, removeTask, clearCompletedTasks, moveTask,
-    start, pause, retry, skipCurrent, playFromGesture, tick,
+    start, pause, leaveLearning, retry, skipCurrent, playFromGesture, tick,
     setPlaybackLogging, getPlaybackLogText: playbackLog.text,
     diagnose() {
       const diagnostic = adapter.diagnose();
@@ -12491,7 +12537,7 @@ function createPanel(win, controller, version, knowledge = null) {
   problemRetryBtn.className = 'warn-solid';
   button('skip', '跳过并继续', problemActions, () => controller.skipCurrent());
   const leaveBar = element('div', '', queuePane); leaveBar.className = 'buttons leave-bar'; leaveBar.hidden = true;
-  const leaveLearningButton = button('stop-learning', '退出学习页', leaveBar, () => controller.pause(), false);
+  const leaveLearningButton = button('stop-learning', '退出学习页', leaveBar, () => controller.leaveLearning(), false);
   const queueView = element('div', '', queuePane); queueView.dataset.view = 'queue';
   const queueHeading = element('div', '', queueView); queueHeading.className = 'headline'; element('h2', '任务队列', queueHeading);
   const queueHeaderActions = element('div', '', queueHeading); queueHeaderActions.className = 'row';
@@ -15910,8 +15956,8 @@ const wdMainVersion = "0.2.0-beta.2";
 
 function wdMainBootstrap(win) {
   if (win.location.protocol !== 'https:' || win.location.hostname !== 'wangda.chinamobile.com' || win.top !== win.self) return;
-  if (win.__wangdaAssistantInstance) return;
   const pageWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : win;
+  if (win.__wangdaAssistantInstance || pageWin.__wangdaAssistantInstance) return;
   const adapter = createAdapter(win);
   const storage = typeof GM_getValue === 'function' && typeof GM_setValue === 'function'
     ? { get: key => GM_getValue(key), set: (key, value) => GM_setValue(key, value) } : null;
@@ -15928,9 +15974,26 @@ function wdMainBootstrap(win) {
     gmRequest: typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null,
   });
   const panel = createPanel(win, controller, wdMainVersion, knowledge);
-  const destroy = () => { knowledge.abort(); controller.destroy(); panel.destroy(); win.removeEventListener('beforeunload', destroy); delete win.__wangdaAssistantInstance; };
-  win.__wangdaAssistantInstance = { destroy };
-  win.addEventListener('beforeunload', destroy);
+  const guardToken = `${wdMainVersion}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const instance = {
+    destroy() {
+      knowledge.abort();
+      controller.destroy();
+      panel.destroy();
+      win.removeEventListener('beforeunload', instance.destroy);
+      delete win.__wangdaAssistantInstance;
+      if (pageWin !== win) {
+        try {
+          if (pageWin.__wangdaAssistantInstance === guardToken) delete pageWin.__wangdaAssistantInstance;
+        } catch { /* Ignore read-only page window proxy during teardown. */ }
+      }
+    },
+  };
+  win.__wangdaAssistantInstance = instance;
+  if (pageWin !== win) {
+    try { pageWin.__wangdaAssistantInstance = guardToken; } catch { /* Ignore read-only page window proxy. */ }
+  }
+  win.addEventListener('beforeunload', instance.destroy);
   if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('打开网大助手', () => panel.open());
 }
 

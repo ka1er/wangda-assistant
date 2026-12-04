@@ -223,17 +223,19 @@ export function createController(options) {
     clearMediaHealth('runner-stop');
     status = complete ? 'complete' : 'paused';
     message = text;
+    let leaveOk = true;
     if (wasRunning && ownsCurrentLearningPage()) {
       try {
         if (!playbackAttention || leave) pauseOwnedMedia('runner-stop');
         if (leave) {
-          if (adapter.leaveLearning(task.subject.route) === false) message += ' 页面操作未能完成，请手动停止学习。';
+          if (adapter.leaveLearning(task.subject.route) === false) { message += ' 页面操作未能完成，请手动停止学习。'; leaveOk = false; }
           else lastOwnedPage = null;
         }
-      } catch { message += ' 页面操作未能完成，请手动停止学习。'; }
+      } catch { message += ' 页面操作未能完成，请手动停止学习。'; leaveOk = false; }
     }
     release();
     emit();
+    return leaveOk;
   };
   const storageError = error => { blocked = true; stop(error.message?.includes('本地') || error.message?.includes('存储') ? error.message : '本地存储读写失败，已停止。', true); return false; };
   const verify = (requireLease = held) => {
@@ -496,14 +498,48 @@ export function createController(options) {
     if (!page.relearn?.manualRequired || !(matchesCourse(page, current) || (page.kind === 'course-relearn' && page.courseId === current.id) || (['subject', 'subject-relearn'].includes(page.kind) && page.subjectId === task.subject.id))) return false;
     stop(`遇到“重新学习”提示。${page.relearn.reason} 处理后请手动继续队列。`); notify(message); return true;
   };
+  const syncCompletedFromSubjectPage = () => {
+    let page;
+    try { page = adapter.read(); } catch { return false; }
+    if (page?.kind !== 'subject' || page.relearn?.manualRequired || !page.subjectId || !Array.isArray(page.courses) || !page.courses.length) return false;
+    const item = record?.tasks.find(entry => entry.subject?.id === page.subjectId && validPage(page, entry.subject));
+    if (!item) return false;
+    const liveById = new Map(page.courses.map(course => [course.id, course]));
+    let changed = false;
+    for (const course of item.courses) {
+      const live = liveById.get(course.id);
+      if (!live || live.status !== 'completed') continue;
+      if (!['learning', 'not-started'].includes(course.status) || item.recheck?.includes(course.id) || item.skipped.includes(course.id)) continue;
+      course.status = 'completed';
+      if (course.selected && (item.scope === 'all' || course.required) && !item.done.includes(course.id)) {
+        item.done.push(course.id);
+      }
+      if (problem?.taskId === item.id && problem.courseId === course.id) problem = null;
+      changed = true;
+    }
+    return changed;
+  };
   const start = async (preferred = null, initiator = null) => {
     if (!editable() || !record || !record.tasks.length) return tell('请先添加专区任务。');
     const preferredTask = preferred && record.tasks.find(item => item.id === preferred.taskId);
     const preferredCourse = queue(preferredTask).find(course => course.id === preferred.courseId && course.selected && !isDone(preferredTask, course.id) && !preferredTask.skipped.includes(course.id));
-    const entry = preferredCourse ? { item: preferredTask, course: preferredCourse } : nextEntry();
+    let entry = preferredCourse ? { item: preferredTask, course: preferredCourse } : nextEntry();
     if (!entry || !entry.item.subject) return tell(record.tasks.some(item => item.skipped.length) ? '仍有跳过课程未完成，请重试。' : '请勾选尚未核对的课程。');
     const token = generation;
     if (!await acquire() || token !== generation || !held || !verify()) return false;
+    if (!preferred && syncCompletedFromSubjectPage()) {
+      entry = nextEntry();
+      if (!entry || !entry.item.subject) {
+        if (!persist()) return false;
+        if (record.tasks.some(item => item.skipped.length)) {
+          stop('其他课程已核对，仍有跳过课程未完成，请重试。');
+          return false;
+        }
+        stop('所选课程已全部完成。', false, true);
+        notify('所选课程已完成。');
+        return true;
+      }
+    }
     record.activeTaskId = entry.item.id; task = entry.item; task.current = entry.course.id; problem = null; currentSectionTitle = ''; currentPlayback = null;
     playbackAttention = null;
     gesturePlayback = ['panel-continue', 'panel-retry'].includes(initiator) ? { initiator } : null;
@@ -518,15 +554,23 @@ export function createController(options) {
     return true;
   };
   const pause = async () => {
+    if (destroyed) return false;
     playbackAttention = null;
-    if (status !== 'running' && status !== 'preparing' && ownsCurrentLearningPage()) {
+    stop('已暂停，继续学习需手动点击开始。', false);
+    return true;
+  };
+  const leaveLearning = async () => {
+    if (destroyed) return false;
+    playbackAttention = null;
+    if (status === 'running') return stop('已暂停，继续学习需手动点击开始。', true);
+    if (status !== 'preparing' && ownsCurrentLearningPage()) {
       try {
-        pauseOwnedMedia('assistant-paused');
+        pauseOwnedMedia('assistant-leave');
         if (adapter.leaveLearning(task.subject.route) === false) { stop('页面未能停止，请手动退出学习页。'); return false; }
         lastOwnedPage = null;
       } catch { stop('页面未能停止，请手动退出学习页。'); return false; }
     }
-    stop('已暂停，继续学习需手动点击开始。', true);
+    stop('已暂停，继续学习需手动点击开始。', false);
     return true;
   };
   const rememberPlaybackAttention = (page, trigger) => {
@@ -1040,6 +1084,8 @@ export function createController(options) {
     if (event === 'route') {
       observePlayback(detail);
       if (playbackAttention && detail.route !== playbackAttention.route) playbackAttention = null;
+      if (lastOwnedPage && detail.route !== lastOwnedPage.route) lastOwnedPage = null;
+      if (!destroyed && status !== 'running') emit();
       return;
     }
     if (event === 'visibility') refreshVisibility();
@@ -1061,7 +1107,7 @@ export function createController(options) {
   return {
     getState, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     search, chooseCandidate, collectDraft, draftSetSelection, selectCourses, addDraft, discardDraft, setSelection, setTaskMode, recheckCompleted, refreshTask, removeTask, clearCompletedTasks, moveTask,
-    start, pause, retry, skipCurrent, playFromGesture, tick,
+    start, pause, leaveLearning, retry, skipCurrent, playFromGesture, tick,
     setPlaybackLogging, getPlaybackLogText: playbackLog.text,
     diagnose() {
       const diagnostic = adapter.diagnose();

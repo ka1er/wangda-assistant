@@ -368,11 +368,18 @@ test('真实adapter：已完成卡片手工选择后仍检查video→图文→�
   await f.c.tick(); f.complete('doc'); await f.c.tick(); await f.elapse(6000); assert.match(f.w.location.hash, /subject-course\/d\/6\/s$/u); f.course('d'); await f.c.tick(); f.complete('doc'); await f.c.tick(); assert.equal(f.c.getState().status, 'complete'); assert.equal(f.w.location.hash, '#/study/subject/detail/s'); f.close();
 });
 
-test('真实面板：编辑焦点和脏名称保留、重复诊断、收起后暂停仍退出当前页', async () => {
+test('真实面板：编辑焦点和脏名称保留、重复诊断、收起后暂停留在当前页且退出按钮才返回专区', async () => {
   const f = setup(); f.panel.open(); await f.click('add'); const target = f.root.querySelector('[name="target"]'); target.focus(); target.value = '编辑中'; target.dispatchEvent(new f.w.Event('input'));
   await f.click('diagnose'); await f.click('diagnose'); assert.equal(target.value, '编辑中'); assert.equal(f.root.activeElement, target); assert.equal(f.root.querySelector('[data-action="diagnose"]').disabled, false);
-  await f.click('back'); await f.collect(); await f.click('run-toggle'); await f.c.tick(); f.course('c'); await f.click('toggle'); assert.equal(f.root.querySelector('.body').hidden, true); await f.click('run-toggle'); assert.equal(f.c.getState().status, 'paused'); assert.equal(f.w.location.hash, '#/study/subject/detail/s');
-  f.w.location.hash = '#/study/course/detail/subject-course/c/6/s'; f.course('c'); await f.click('toggle'); assert.equal(f.root.querySelector('[data-action="stop-learning"]').hidden, false); await f.click('stop-learning'); assert.equal(f.w.location.hash, '#/study/subject/detail/s'); f.close();
+  await f.click('back'); await f.collect(); await f.click('run-toggle'); await f.c.tick(); f.course('c', true); let pauses = 0; f.w.document.querySelector('video').pause = () => { pauses += 1; }; await f.click('toggle'); assert.equal(f.root.querySelector('.body').hidden, true); await f.click('run-toggle'); assert.equal(f.c.getState().status, 'paused'); assert.equal(f.w.location.hash, '#/study/course/detail/subject-course/c/6/s'); assert.ok(pauses > 0, '暂停应原地暂停当前视频');
+  await f.click('toggle'); assert.equal(f.root.querySelector('[data-action="stop-learning"]').hidden, false);
+  // Manual navigation back to subject while paused clears owned state and hides stop-learning button immediately.
+  f.w.location.hash = '#/study/subject/detail/s';
+  f.w.dispatchEvent(new f.w.HashChangeEvent('hashchange', { newURL: f.w.location.href }));
+  assert.equal(f.root.querySelector('[data-action="stop-learning"]').hidden, true);
+  f.w.location.hash = '#/study/course/detail/subject-course/c/6/s'; f.course('c', true);
+  f.w.dispatchEvent(new f.w.HashChangeEvent('hashchange', { newURL: f.w.location.href }));
+  assert.equal(f.root.querySelector('[data-action="stop-learning"]').hidden, false); await f.click('stop-learning'); assert.equal(f.w.location.hash, '#/study/subject/detail/s'); f.close();
 });
 
 test('真实adapter：状态/播放器加载超时必须退出学习页，面板问题可重试或跳过继续且不误报全完成', async () => {
@@ -388,7 +395,7 @@ test('真实adapter：状态/播放器加载超时必须退出学习页，面板
     assert.equal(f.c.getState().currentCourseId, mode === 'status' ? 'c' : 'd');
     f.panel.open();
     if (mode === 'status') { assert.equal(f.root.querySelector('[data-action="stop-learning"]').hidden, false); await f.click('stop-learning'); assert.equal(f.w.location.hash, '#/study/subject/detail/s'); assert.ok(pauses > 0, '当前课程的媒体应停止'); }
-    else { assert.equal(f.root.querySelector('[data-action="stop-learning"]').hidden, true); await f.c.pause(); assert.equal(f.w.location.hash, oldCourseRoute, '旧课程不是当前任务执行页，暂停不得跳走'); assert.equal(pauses, 0, '不得触碰旧课程媒体'); }
+    else { assert.equal(f.root.querySelector('[data-action="stop-learning"]').hidden, true); await f.c.pause(); await f.c.leaveLearning(); assert.equal(f.w.location.hash, oldCourseRoute, '旧课程不是当前任务执行页，暂停或退出均不得跳走'); assert.equal(pauses, 0, '不得触碰旧课程媒体'); }
     f.close();
   }
 });
@@ -407,15 +414,15 @@ test('考试自动暂停后，展开停止入口仅退出当前归属页，不�
     await f.click('toggle');
     const leaveBtn = f.root.querySelector('[data-action="stop-learning"]');
     if (owned) { assert.equal(leaveBtn.hidden, false); assert.equal(leaveBtn.disabled, false); await f.click('stop-learning'); assert.equal(f.w.location.hash, '#/study/subject/detail/s'); assert.ok(pauses > 0, '当前考试页人工暂停应停止媒体并退出'); }
-    else { assert.equal(leaveBtn.hidden, true); assert.equal(leaveBtn.disabled, true); await f.c.pause(); assert.equal(f.w.location.hash, route); assert.equal(pauses, 0, '其他课程或专区的媒体不属于当前执行页'); }
+    else { assert.equal(leaveBtn.hidden, true); assert.equal(leaveBtn.disabled, true); await f.c.pause(); await f.c.leaveLearning(); assert.equal(f.w.location.hash, route); assert.equal(pauses, 0, '其他课程或专区的媒体不属于当前执行页'); }
     assert.equal(f.c.getState().status, 'paused'); f.close();
   }
 });
 
-test('收起面板可直接开始、暂停和继续，队列完成后按钮禁用', async () => {
+test('收起面板可直接开始、原地暂停和继续，队列完成后按钮禁用', async () => {
   const f=setup(); await f.collect(); const run=f.root.querySelector('header [data-action="run-toggle"]'); assert.ok(run);
   assert.equal(f.root.querySelector('.body').hidden,true); assert.equal(run.textContent,'开始'); await f.click('run-toggle'); assert.equal(run.textContent,'暂停');
-  await f.c.tick(); f.course('c'); await f.c.tick(); await f.click('run-toggle'); assert.equal(run.textContent,'继续'); assert.equal(f.c.getState().status,'paused'); assert.equal(f.w.location.hash,'#/study/subject/detail/s');
+  await f.c.tick(); f.course('c'); await f.c.tick(); await f.click('run-toggle'); assert.equal(run.textContent,'继续'); assert.equal(f.c.getState().status,'paused'); assert.equal(f.w.location.hash,'#/study/course/detail/subject-course/c/6/s');
   await f.click('run-toggle'); assert.equal(run.textContent,'暂停'); await f.c.tick(); f.course('c'); f.complete('doc'); await f.c.tick(); await f.c.tick(); await f.elapse(6000);
   f.course('d'); f.complete('doc'); await f.c.tick(); await f.c.tick(); assert.equal(f.c.getState().status,'complete'); assert.equal(run.textContent,'已完成'); assert.equal(run.disabled,true); assert.equal(f.root.querySelector('.body').hidden,true); f.close();
 });

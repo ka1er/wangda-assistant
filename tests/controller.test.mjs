@@ -215,10 +215,10 @@ test('全部范围不因专题课程卡已完成而跳过课节', async () => {
   const f = await ready(fixture()); await f.c.start(); await f.c.tick(); assert.deepEqual(f.actions[0], ['course', 'c']);
   f.page(course([section()])); await f.c.tick(); assert.equal(f.c.getState().status, 'running'); await f.c.pause();
 });
-test('暂停取消完成宽限期和未来切节，退出图文学习', async () => {
+test('暂停取消完成宽限期和未来切节，原地暂停不退出学习页', async () => {
   const f = await ready(fixture()); f.page(course([section('a', 1, 'completed'), section('b', 1, 'not-started', false)]));
   await f.c.start(); await f.c.tick(); await f.c.pause(); f.advance(7000); await f.c.tick();
-  assert.ok(f.actions.includes('pause')); assert.ok(f.actions.includes('leave')); assert.ok(!f.actions.some(x => Array.isArray(x) && x[0] === 'section'));
+  assert.ok(f.actions.includes('pause')); assert.ok(!f.actions.includes('leave')); assert.ok(!f.actions.some(x => Array.isArray(x) && x[0] === 'section'));
 });
 test('平台自动切节宽限期间重新读focus，不重复点击', async () => {
   const f = await ready(fixture()); f.page(course([section('a', 1, 'completed'), section('b', 1, 'not-started', false)]));
@@ -682,7 +682,7 @@ test('异常记录可跳过后继续，跳过绝不当作完成，重试清除sk
   assert.equal(await f.c.retry(task.id,'c'),true); assert.deepEqual(f.c.getState().tasks[0].skipped,[]); await f.c.pause();
 });
 
-test('完成第一专区后等待原生宽限，再按顺序进入下一专区；暂停返回当前专题', async () => {
+test('完成第一专区后等待原生宽限，再按顺序进入下一专区；暂停留在原地，显式退出返回当前专题', async () => {
   const f = await ready(fixture());
   f.page({ subjectId:'s2',title:'第二专题',route:'#/study/subject/detail/s2',courses:[{id:'z',title:'第二专题课程',status:'not-started',required:false,route:'#/study/course/detail/subject-course/z/6/s2'}] });
   await f.c.collectDraft(); await f.c.addDraft(); const second = f.c.getState().tasks[1]; f.actions.length=0;
@@ -690,7 +690,8 @@ test('完成第一专区后等待原生宽限，再按顺序进入下一专区�
   await elapse(f,5000); assert.ok(!f.actions.some(x => Array.isArray(x) && x[0]==='course'));
   await elapse(f,1000); assert.deepEqual(f.actions.find(x => Array.isArray(x) && x[0]==='course'),['course','z']); assert.equal(f.c.getState().activeTaskId,second.id);
   f.page(course([{...section('docz',1),courseId:'z'}],{subjectId:'s2',courseId:'z',route:'#/study/course/detail/subject-course/z/6/s2'})); await f.c.tick();
-  let destination; f.adapter.leaveLearning = value => { destination=value; }; await f.c.pause(); assert.equal(destination,'#/study/subject/detail/s2');
+  let destination; f.adapter.leaveLearning = value => { destination=value; return true; }; await f.c.pause(); assert.equal(destination, undefined);
+  await f.c.leaveLearning(); assert.equal(destination,'#/study/subject/detail/s2');
   assert.deepEqual(f.c.getState().tasks.map(x=>x.done),[['c'],[]]);
 });
 test('刷新显式导航并等待专题id和横幅一致，保留done/skipped/勾选和其他专区', async () => {
@@ -832,7 +833,7 @@ test('全部完成后刷新发现新增待学课程时保持暂停并提示手�
   assert.equal(f.c.getState().status, 'paused'); assert.match(f.c.getState().message, /待学|待.*课程/u); assert.match(f.c.getState().message, /手动.*开始/u); assert.deepEqual(f.actions, []);
 });
 
-test('人工暂停后点击暂停，不操作无关CID、同CID错专区或普通课程路由', async () => {
+test('人工暂停后点击暂停或退出学习页，不操作无关CID、同CID错专区或普通课程路由', async () => {
   for (const page of [
     { courseId: 'other', subjectId: 'otherSubject', route: '#/study/course/detail/subject-course/other/6/otherSubject' },
     { courseId: 'c', subjectId: 'otherSubject', route: '#/study/course/detail/subject-course/c/6/otherSubject' },
@@ -840,31 +841,36 @@ test('人工暂停后点击暂停，不操作无关CID、同CID错专区或普�
   ]) {
     const f = await ready(fixture()); f.page(course([section('exam', 3)])); await f.c.start(); await f.c.tick(); assert.equal(f.c.getState().status, 'paused');
     f.page(course([section('other', 5)], { ...page, media: { paused: false, ended: false } })); f.actions.length = 0;
-    assert.equal(await f.c.pause(), true); assert.deepEqual(f.actions, []); assert.equal(f.page().route, page.route);
+    assert.equal(await f.c.pause(), true); assert.equal(await f.c.leaveLearning(), true); assert.deepEqual(f.actions, []); assert.equal(f.page().route, page.route);
   }
 });
-test('初始无task点击暂停不触碰当前无关课程，快照异常也不凭空操作', async () => {
+test('初始无task点击暂停或退出学习页不触碰当前无关课程，快照异常也不凭空操作', async () => {
   for (const throwSnapshot of [false, true]) {
     const f = fixture(); f.page(course([section('unrelated', 5)], { media: { paused: false, ended: false } }));
     if (throwSnapshot) f.adapter.read = () => { throw Error('snapshot unavailable'); };
-    assert.equal(await f.c.pause(), true); assert.deepEqual(f.actions, []); assert.equal(f.c.getState().status, 'paused');
+    assert.equal(await f.c.pause(), true); assert.equal(await f.c.leaveLearning(), true); assert.deepEqual(f.actions, []); assert.equal(f.c.getState().status, 'paused');
   }
 });
-test('preparing点击暂停只取消准备，即使当前仍显示先前已控课程也不操作页面', async () => {
-  const f = await ready(fixture()); f.page(course([section('exam', 3)])); await f.c.start(); await f.c.tick();
-  await f.c.search('第二专题'); assert.equal(f.c.getState().status, 'preparing');
-  f.page(course([section('exam', 3)])); f.actions.length = 0; assert.equal(await f.c.pause(), true);
-  assert.equal(f.c.getState().status, 'paused'); assert.deepEqual(f.actions, []); await f.c.tick(); assert.deepEqual(f.actions, []);
-  for (let i = 0; i < 5; i += 1) await Promise.resolve(); assert.equal(f.shared.locked, false);
+test('preparing点击暂停或退出学习页只取消准备，即使当前仍显示先前已控课程也不操作页面', async () => {
+  for (const action of ['pause', 'leaveLearning']) {
+    const f = await ready(fixture()); f.page(course([section('exam', 3)])); await f.c.start(); await f.c.tick();
+    await f.c.search('第二专题'); assert.equal(f.c.getState().status, 'preparing');
+    f.page(course([section('exam', 3)])); f.actions.length = 0; assert.equal(await f.c[action](), true);
+    assert.equal(f.c.getState().status, 'paused'); assert.deepEqual(f.actions, []); await f.c.tick(); assert.deepEqual(f.actions, []);
+    for (let i = 0; i < 5; i += 1) await Promise.resolve(); assert.equal(f.shared.locked, false);
+  }
 });
-test('人工暂停保留的同归属学习页可通过显式暂停退出', async () => {
+test('人工暂停保留的同归属学习页暂停不跳页，可通过显式退出学习页返回专区', async () => {
   const f = await ready(fixture()); f.page(course([section('exam', 3)])); await f.c.start(); await f.c.tick(); assert.ok(!f.actions.includes('leave'));
   let destination; f.adapter.leaveLearning = route => { destination = route; f.actions.push('leave'); return true; }; f.actions.length = 0;
-  assert.equal(await f.c.pause(), true); assert.deepEqual(f.actions, ['pause', 'leave']); assert.equal(destination, '#/study/subject/detail/s');
+  assert.equal(await f.c.pause(), true); assert.deepEqual(f.actions, []); assert.equal(destination, undefined);
+  assert.equal(await f.c.leaveLearning(), true); assert.deepEqual(f.actions, ['pause', 'leave']); assert.equal(destination, '#/study/subject/detail/s');
 });
-test('已知活动任务暂停后快照失败，显式暂停仍停止最后已控学习页', async () => {
+test('已知活动任务暂停后快照失败，显式退出学习页仍停止最后已控学习页', async () => {
   const f = await ready(fixture()); f.page(course([section('exam', 3)])); await f.c.start(); await f.c.tick(); f.actions.length = 0;
-  f.adapter.read = () => { throw Error('snapshot unavailable'); }; assert.equal(await f.c.pause(), true); assert.deepEqual(f.actions, ['pause', 'leave']);
+  f.adapter.read = () => { throw Error('snapshot unavailable'); };
+  assert.equal(await f.c.pause(), true); assert.deepEqual(f.actions, []);
+  assert.equal(await f.c.leaveLearning(), true); assert.deepEqual(f.actions, ['pause', 'leave']);
 });
 
 test('平台先返回已完成子集时不提前写done，补全未完成课节后继续学习并等清单稳定再切节', async () => {
@@ -974,18 +980,247 @@ test('活动音视频课节遇多播放器目标不明确时立即停止提示�
   g.actions.length = 0;
   g.adapter.read = () => { throw Error('read failed'); };
   assert.equal(await g.c.pause(), true);
+  assert.equal(await g.c.leaveLearning(), true);
   assert.deepEqual(g.actions, []);
   g.c.destroy();
+  assert.equal(await g.c.pause(), false);
+  assert.equal(await g.c.leaveLearning(), false);
 
-  // Ordinary stop path surfaces explicit warning when leaveLearning returns false.
+  // Explicit leave path surfaces warning and returns false when leaveLearning returns false while running.
   const h = await ready(fixture());
   h.page(course([section('doc', 1)]));
   h.adapter.leaveLearning = () => false;
   await h.c.start();
   await h.c.tick();
-  await h.c.pause();
+  assert.equal(await h.c.leaveLearning(), false);
   assert.match(h.c.getState().message, /页面操作未能完成，请手动停止学习/u);
   h.c.destroy();
+});
+
+test('播放中原地暂停后手动学完当前课程，再继续直接切到下一门不重播', async () => {
+  const f = fixture();
+  f.page({
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'learning', route: '#/study/course/detail/subject-course/c/6/s' },
+      { id: 'd', title: '课程B', required: true, status: 'not-started', route: '#/study/course/detail/subject-course/d/6/s' },
+    ],
+  });
+  await ready(f);
+  f.page(course([section('v', 5, 'learning')], { media: { paused: false, ended: false, currentTime: 35, duration: 180 } }));
+  await f.c.start();
+  await f.c.tick();
+  f.actions.length = 0;
+
+  // Pause in place: pauses media, does NOT leave learning page, does NOT re-enter after time passes.
+  await f.c.pause();
+  assert.equal(f.c.getState().status, 'paused');
+  assert.deepEqual(f.actions, ['pause']);
+  await elapse(f, 10000);
+  assert.deepEqual(f.actions, ['pause']);
+
+  // User manually finishes Course A on the same page, then clicks Continue.
+  f.actions.length = 0;
+  f.page(course([section('v', 5, 'completed')], { media: { paused: true, ended: true, currentTime: 180, duration: 180 } }));
+  assert.equal(await f.c.start(null, 'panel-continue'), true);
+  await f.c.tick();
+  assert.equal(f.c.getState().playGesture, false);
+  assert.equal(f.actions.includes('play'), false);
+  assert.deepEqual(f.c.getState().tasks[0].done, ['c']);
+  await elapse(f, 6000);
+  assert.equal(f.c.getState().currentCourseId, 'd');
+  assert.deepEqual(f.actions, [['course', 'd']]);
+  f.c.destroy();
+});
+
+test('暂停后回到专区且原待学课程已变为已完成时，再继续直接跳过进下一门；全部完成则直接收口且不跳过复查课', async () => {
+  const f = fixture();
+  f.page({
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'learning', route: '#/study/course/detail/subject-course/c/6/s' },
+      { id: 'd', title: '课程B', required: true, status: 'not-started', route: '#/study/course/detail/subject-course/d/6/s' },
+    ],
+  });
+  await ready(f);
+  f.page(course([section('v', 5, 'learning')], { media: { paused: false, ended: false, currentTime: 35, duration: 180 } }));
+  await f.c.start();
+  await f.c.tick();
+  await f.c.pause();
+  f.actions.length = 0;
+
+  // Back on subject page where Course A is now marked completed by the platform.
+  f.page({
+    kind: 'subject',
+    subjectId: 's',
+    title: '测试专题',
+    route: '#/study/subject/detail/s',
+    courseId: null,
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'completed', route: '#/study/course/detail/subject-course/c/6/s' },
+      { id: 'd', title: '课程B', required: true, status: 'not-started', route: '#/study/course/detail/subject-course/d/6/s' },
+    ],
+    sections: [],
+  });
+  assert.equal(await f.c.start(null, 'panel-continue'), true);
+  assert.deepEqual(f.c.getState().tasks[0].done, ['c']);
+  assert.equal(f.c.getState().currentCourseId, 'd');
+  assert.deepEqual(f.actions, [['course', 'd']]);
+
+  // Pause again, manually finish Course B as well, and verify Continue completes queue directly without opening B.
+  await f.c.pause();
+  f.actions.length = 0;
+  f.page({
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'completed', route: '#/study/course/detail/subject-course/c/6/s' },
+      { id: 'd', title: '课程B', required: true, status: 'completed', route: '#/study/course/detail/subject-course/d/6/s' },
+    ],
+  });
+  assert.equal(await f.c.start(null, 'panel-continue'), true);
+  assert.equal(f.c.getState().status, 'complete');
+  assert.deepEqual(f.c.getState().tasks[0].done, ['c', 'd']);
+  assert.deepEqual(f.actions, []);
+
+  // Explicit recheck of completed course must still open it.
+  const taskId = f.c.getState().tasks[0].id;
+  assert.equal(await f.c.recheckCompleted(taskId), true);
+  assert.equal(await f.c.start(null, 'panel-continue'), true);
+  assert.equal(f.c.getState().status, 'running');
+  assert.equal(f.c.getState().currentCourseId, 'c');
+  assert.deepEqual(f.actions, [['course', 'c']]);
+  f.c.destroy();
+});
+
+test('专区继续同步边界：重学弹窗不绕过、跳过课保留提示、unknown不误跳、清除旧problem、写失败安全释锁', async () => {
+  // 1. Subject page showing manual relearn prompt must NOT auto-mark done or bypass pauseForRelearn.
+  const r = fixture();
+  r.page({
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'learning', route: '#/study/course/detail/subject-course/c/6/s' },
+    ],
+  });
+  await ready(r);
+  r.page({
+    kind: 'subject',
+    subjectId: 's',
+    title: '测试专题',
+    route: '#/study/subject/detail/s',
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'completed', route: '#/study/course/detail/subject-course/c/6/s' },
+    ],
+    relearn: { kind: 'subject', message: '该专题已完成，是否重新学习？', manualRequired: true, reason: '请先人工核对。' },
+  });
+  assert.equal(await r.c.start(null, 'panel-continue'), true);
+  assert.equal(r.c.getState().status, 'paused');
+  assert.match(r.c.getState().message, /重新学习/u);
+  assert.deepEqual(r.c.getState().tasks[0].done, []);
+  r.c.destroy();
+
+  // 2. Remaining pending course finishes on subject page while another course was skipped -> keeps skipped prompt & releases lock.
+  const s = fixture();
+  s.page({
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'learning', route: '#/study/course/detail/subject-course/c/6/s' },
+      { id: 'd', title: '课程B', required: true, status: 'learning', route: '#/study/course/detail/subject-course/d/6/s' },
+    ],
+  });
+  await ready(s);
+  s.page(course([section('exam', 3)]));
+  await s.c.start();
+  await s.c.tick();
+  assert.equal(await s.c.skipCurrent(), true);
+  await s.c.pause();
+  s.actions.length = 0;
+  s.page({
+    kind: 'subject',
+    subjectId: 's',
+    title: '测试专题',
+    route: '#/study/subject/detail/s',
+    courseId: null,
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'learning', route: '#/study/course/detail/subject-course/c/6/s' },
+      { id: 'd', title: '课程B', required: true, status: 'completed', route: '#/study/course/detail/subject-course/d/6/s' },
+    ],
+    sections: [],
+  });
+  assert.equal(await s.c.start(null, 'panel-continue'), false);
+  assert.equal(s.c.getState().status, 'paused');
+  assert.deepEqual(s.c.getState().tasks[0].done, ['d']);
+  assert.deepEqual(s.c.getState().tasks[0].skipped, ['c']);
+  assert.match(s.c.getState().message, /跳过课程未完成/u);
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  assert.equal(s.shared.locked, false);
+  s.c.destroy();
+
+  // 3. Unknown-status course turning completed on subject page is NOT auto-skipped.
+  const u = fixture();
+  u.page({
+    courses: [
+      { id: 'c', title: '未知课', required: true, status: 'unknown', route: '#/study/course/detail/subject-course/c/6/s' },
+    ],
+  });
+  await ready(u);
+  u.page({
+    courses: [
+      { id: 'c', title: '未知课', required: true, status: 'completed', route: '#/study/course/detail/subject-course/c/6/s' },
+    ],
+  });
+  assert.equal(await u.c.start(null, 'panel-continue'), true);
+  assert.equal(u.c.getState().status, 'running');
+  assert.deepEqual(u.c.getState().tasks[0].done, []);
+  assert.deepEqual(u.actions, [['course', 'c']]);
+  u.c.destroy();
+
+  // 4. Previously problematic course manually finished clears stale problem and moves directly to next course.
+  const p = fixture();
+  p.page({
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'learning', route: '#/study/course/detail/subject-course/c/6/s' },
+      { id: 'd', title: '课程B', required: true, status: 'not-started', route: '#/study/course/detail/subject-course/d/6/s' },
+    ],
+  });
+  await ready(p);
+  p.page(course([section('exam', 3)]));
+  await p.c.start();
+  await p.c.tick();
+  assert.equal(p.c.getState().problem?.courseId, 'c');
+  p.page({
+    kind: 'subject',
+    subjectId: 's',
+    title: '测试专题',
+    route: '#/study/subject/detail/s',
+    courseId: null,
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'completed', route: '#/study/course/detail/subject-course/c/6/s' },
+      { id: 'd', title: '课程B', required: true, status: 'completed', route: '#/study/course/detail/subject-course/d/6/s' },
+    ],
+    sections: [],
+  });
+  assert.equal(await p.c.start(null, 'panel-continue'), true);
+  assert.equal(p.c.getState().status, 'complete');
+  assert.equal(p.c.getState().problem, null);
+  p.c.destroy();
+
+  // 5. Persist failure during subject-page completion sync safely blocks & releases lock.
+  let failWrite = false;
+  const shared = {};
+  const w = fixture(shared, { get failWrite() { return failWrite; } });
+  w.page({
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'learning', route: '#/study/course/detail/subject-course/c/6/s' },
+    ],
+  });
+  await ready(w);
+  w.page({
+    courses: [
+      { id: 'c', title: '课程A', required: true, status: 'completed', route: '#/study/course/detail/subject-course/c/6/s' },
+    ],
+  });
+  failWrite = true;
+  assert.equal(await w.c.start(null, 'panel-continue'), false);
+  assert.equal(w.c.getState().unavailable, true);
+  assert.equal(w.c.getState().status, 'paused');
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  assert.equal(shared.locked, false);
+  w.c.destroy();
 });
 
 test('手工读取与准备超时按零结果、页面未就绪、不支持的结构输出可核对依据并同步诊断', async () => {

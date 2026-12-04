@@ -564,7 +564,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   problemRetryBtn.className = 'warn-solid';
   button('skip', '跳过并继续', problemActions, () => controller.skipCurrent());
   const leaveBar = element('div', '', queuePane); leaveBar.className = 'buttons leave-bar'; leaveBar.hidden = true;
-  const leaveLearningButton = button('stop-learning', '退出学习页', leaveBar, () => controller.pause(), false);
+  const leaveLearningButton = button('stop-learning', '退出学习页', leaveBar, () => controller.leaveLearning(), false);
   const queueView = element('div', '', queuePane); queueView.dataset.view = 'queue';
   const queueHeading = element('div', '', queueView); queueHeading.className = 'headline'; element('h2', '任务队列', queueHeading);
   const queueHeaderActions = element('div', '', queueHeading); queueHeaderActions.className = 'row';
