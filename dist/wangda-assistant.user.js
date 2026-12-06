@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网大助手
 // @namespace    wangda-assistant
-// @version      0.2.0-beta.3
+// @version      0.2.0-beta.4
 // @updateURL    https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js
 // @downloadURL  https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js
 // @description  网大课程 AI 学习助手：字幕导览、强引用问答、自测与可选连续学习队列
@@ -16095,7 +16095,7 @@ function createPanel(win, controller, version, knowledge = null) {
 
 
 
-const wdMainVersion = "0.2.0-beta.3";
+const wdMainVersion = "0.2.0-beta.4";
 
 function wdMainBootstrap(win) {
   if (win.location.protocol !== 'https:' || win.location.hostname !== 'wangda.chinamobile.com' || win.top !== win.self) return;

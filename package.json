@@ -1,6 +1,6 @@
 {
   "name": "wangda-assistant",
-  "version": "0.2.0-beta.3",
+  "version": "0.2.0-beta.4",
   "private": true,
   "type": "module",
   "description": "中移网大课程 AI 学习助手：字幕导览、强引用问答、自测与可选连续学习队列",
