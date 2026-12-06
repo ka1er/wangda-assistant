@@ -1126,9 +1126,9 @@ export function buildZeroAiSectionTree(section, highlights = []) {
     if (chosenSummary.length) {
       base.summary = chosenSummary.map(s => s.text).join('');
     } else if (sectionKeywords.length >= 2) {
-      base.summary = `本节围绕${sectionKeywords.slice(0, 4).join('、')}展开讲解，可切换至细读时间轴查看完整字幕。`;
+      base.summary = `本节围绕${sectionKeywords.slice(0, 4).join('、')}展开讲解，点击要点角标可在右侧对照原字幕。`;
     } else {
-      base.summary = '本节已提取字幕时间轴，可切换至细读标签查看完整讲稿。';
+      base.summary = '本节已提取原字幕分段，点击要点角标可在右侧对照原话。';
     }
 
     // 3. Build 2~4 compact topic groups with complete topic names and complete point sentences (no "…")
@@ -1182,23 +1182,6 @@ export function buildZeroAiSectionTree(section, highlights = []) {
 
     // 4. Contextual complete-sentence glossary (no "课程提及：" prefix, no "…", tagged with importance)
     base.glossary = wdKvttExtractZeroAiGlossary(segmented, sectionTitle, base.keyPoints, 6);
-
-    // 5. Complete-sentence self-check quiz
-    base.quiz = base.outline.slice(0, 3)
-      .map(topic => {
-        const cleanTopic = topic.name.replace(/（[^）]*）$/u, '').trim();
-        const ans = topic.points.slice(0, 2).map(p => p.text).join('');
-        if (!cleanTopic || !ans) return null;
-        return {
-          question: `关于「${cleanTopic}」，本节核心结论是什么？`,
-          answer: ans,
-          seconds: topic.points[0]?.seconds ?? null,
-          timestamp: topic.points[0]?.timestamp || '',
-          ...(topic.points[0]?.segId ? { segId: topic.points[0].segId, refKey: topic.points[0].refKey, citationStatus: 'verified' } : {}),
-          zeroAi: true,
-        };
-      })
-      .filter(Boolean);
     return base;
   }
 
@@ -1337,7 +1320,7 @@ export function buildZeroAiGuide(courseData, options = {}) {
   // Build substantive course-level overview (NOT a mechanical title list, ZERO ellipsis)
   let overview = '';
   if (sections.length === 1) {
-    overview = sections[0].summary || '本节已提取字幕时间轴，可切换至细读标签查看完整讲稿。';
+    overview = sections[0].summary || '本节已提取原字幕分段，点击要点角标可在右侧对照原话。';
   } else if (captioned.length > 0) {
     const thesisSentences = [];
     for (const sec of captioned) {
@@ -1359,9 +1342,9 @@ export function buildZeroAiGuide(courseData, options = {}) {
         ? `本课围绕${themeNotCovered.join('、')}等主线展开：${first}`
         : first;
     } else if (courseThemes.length >= 2) {
-      overview = `本课围绕${courseThemes.slice(0, 4).join('、')}展开讲解，可在下方展开细读时间轴查看完整字幕。`;
+      overview = `本课围绕${courseThemes.slice(0, 4).join('、')}展开讲解，点击下方要点角标可在右侧对照原字幕。`;
     } else {
-      overview = `本课已完成 ${captioned.length} 节字幕整理，可切换至细读标签查看完整时间轴。`;
+      overview = `本课已完成 ${captioned.length} 节字幕整理，点击要点角标可在右侧对照原话。`;
     }
   } else {
     overview = `本课无字幕：共 ${sections.length} 节，均未检测到可用 AI 字幕，因此无法生成时间轴导览、AI 问答与出题。`;
@@ -2530,7 +2513,7 @@ export async function collectCourseSubtitles({ win, pageWin = win, scope = 'cour
   };
 }
 
-export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queueRunning = false, unmute = false, expectedCourseId = null } = {}) {
+export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queueRunning = false, play = true, expectedCourseId = null } = {}) {
   const secNum = Number(seconds);
   if (!Number.isFinite(secNum) || secNum < 0) {
     return { ok: false, degraded: true, message: '无效的时间点，无法定位。' };
@@ -2572,7 +2555,7 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
         switchedSection: true,
         notOnSection: true,
         degraded: true,
-        message: `当前播放器不在本课节，已切换至目标课节，待播放器加载后可定位至 ${timeText}（如未自动跳转请再点一次「跳播并开声」）。`,
+        message: `当前播放器不在本课节，已切换至目标课节，待播放器加载后可定位至 ${timeText}（如未自动跳转请再点一次「跳转播放」）。`,
       };
     }
     return {
@@ -2583,41 +2566,28 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
     };
   }
 
-  const applyUnmuteIfRequested = () => {
-    if (!unmute) return { unmuted: false, suffix: '' };
-    let didUnmute = false;
+  const resumePlaybackIfRequested = () => {
+    if (!play) return;
     try {
       const vjs = resolveActiveVjsPlayer(pageWin, doc)?.player;
-      if (vjs) {
-        if (typeof vjs.muted === 'function') { vjs.muted(false); didUnmute = true; }
-        if (typeof vjs.volume === 'function' && Number(vjs.volume()) === 0) vjs.volume(0.8);
-        if (typeof vjs.paused === 'function' && vjs.paused() && typeof vjs.play === 'function') {
-          Promise.resolve(vjs.play()).catch(() => {});
-        }
+      if (vjs && typeof vjs.paused === 'function' && vjs.paused() && typeof vjs.play === 'function') {
+        Promise.resolve(vjs.play()).catch(() => {});
       }
     } catch { /* ignore */ }
     try {
       const media = [...(doc?.querySelectorAll?.('video,audio') || [])].find(el => el.isConnected && !el.hidden);
-      if (media) {
-        media.muted = false;
-        if (Number(media.volume) === 0) media.volume = 0.8;
-        didUnmute = true;
-        if (media.paused && typeof media.play === 'function') {
-          Promise.resolve(media.play()).catch(() => {});
-        }
+      if (media && media.paused && typeof media.play === 'function') {
+        Promise.resolve(media.play()).catch(() => {});
       }
     } catch { /* ignore */ }
-    return didUnmute
-      ? { unmuted: true, suffix: '并已开声' }
-      : { unmuted: false, suffix: '（未检测到可开声媒体，请手动取消静音）' };
   };
 
   // 1. Platform native askbar event bus (verified in study.js: seekHighlightPoint -> study.player.seek)
   try {
     if (typeof pageWin?.app?.askbar?.trigger === 'function') {
       pageWin.app.askbar.trigger('study.player.seek', secNum);
-      const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'askbar', unmuted: audio.unmuted, message: `已定位播放至 ${timeText}${audio.suffix}` };
+      resumePlaybackIfRequested();
+      return { ok: true, method: 'askbar', message: play ? `已跳转播放至 ${timeText}` : `已定位至 ${timeText}` };
     }
   } catch { /* fall through */ }
 
@@ -2626,8 +2596,8 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
     const vjs = resolveActiveVjsPlayer(pageWin, doc)?.player;
     if (vjs && typeof vjs.currentTime === 'function') {
       vjs.currentTime(secNum);
-      const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'videojs', unmuted: audio.unmuted, message: `已定位播放器至 ${timeText}${audio.suffix}` };
+      resumePlaybackIfRequested();
+      return { ok: true, method: 'videojs', message: play ? `已跳转播放至 ${timeText}` : `已定位播放器至 ${timeText}` };
     }
   } catch { /* fall through */ }
 
@@ -2636,8 +2606,8 @@ export function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds
     const media = [...(doc?.querySelectorAll?.('video,audio') || [])].find(el => el.isConnected && !el.hidden);
     if (media && Number.isFinite(media.duration || 0)) {
       media.currentTime = secNum;
-      const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'html5-media', unmuted: audio.unmuted, message: `已定位媒体至 ${timeText}${audio.suffix}` };
+      resumePlaybackIfRequested();
+      return { ok: true, method: 'html5-media', message: play ? `已跳转播放至 ${timeText}` : `已定位媒体至 ${timeText}` };
     }
   } catch { /* fall through */ }
 

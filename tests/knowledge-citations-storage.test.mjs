@@ -580,7 +580,7 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
         fallback: false,
         noSubtitle: false,
       }),
-      seek: payload => { seekCalls.push(payload); return { ok: true, unmuted: Boolean(payload.unmute), message: `已跳播至 ${payload.seconds}s` }; },
+      seek: payload => { seekCalls.push(payload); return { ok: true, message: `已跳转播放至 ${payload.seconds}s` }; },
     };
     const sentPayloads = [];
 
@@ -640,7 +640,7 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
     const kpItems = [...modal.querySelectorAll('[data-kg-keypoints] li')];
     assert.equal(kpItems.length, 3);
 
-    // 1. Clicking verified citation button highlights host + expands prev/current/next WITHOUT seeking!
+    // 1. Clicking verified citation button highlights host + opens margin card WITHOUT seeking!
     const verifiedBtn = kpItems[0].querySelector('[data-cite-status="verified"]');
     assert.ok(verifiedBtn);
     verifiedBtn.click();
@@ -649,16 +649,27 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
     assert.equal(verifiedBtn.dataset.citeActive, 'true');
     const evCard = modal.querySelector('[data-kg-margin-evidence] [data-kg-evidence-card]');
     assert.ok(evCard, '应在右侧原字幕边注展开证据卡片');
-    assert.match(evCard.querySelector('[data-ev-neighbor="prev"]').textContent, /开场回顾/u, '应展示上一段邻接字幕');
     assert.match(evCard.querySelector('[data-ev-current]').textContent, /提示词注入可诱导智能体越权/u, '应高亮展示命中段原字幕');
-    assert.match(evCard.querySelector('[data-ev-neighbor="next"]').textContent, /最小权限控制/u, '应展示下一段邻接字幕');
 
-    // Separate "跳播并开声" button triggers seek with unmute: true
-    const seekUnmuteBtn = evCard.querySelector('[data-action="kg-evidence-seek-unmute"]');
-    assert.ok(seekUnmuteBtn);
-    seekUnmuteBtn.click();
+    // Single "跳转播放" button (no legacy unmute/muted split) triggers seek with play: true
+    const seekBtn = evCard.querySelector('[data-action="kg-evidence-seek"]');
+    assert.ok(seekBtn);
+    assert.equal(evCard.querySelector('[data-action="kg-evidence-seek-only"]'), null, '不应再保留旧版仅跳播按钮');
+    assert.equal(evCard.querySelector('[data-action="kg-evidence-goto-detail"]'), null, '不应再保留旧版定位细读按钮');
+    seekBtn.click();
     assert.equal(seekCalls.length, 1);
-    assert.deepEqual(seekCalls[0], { sectionId: 'sec-ui1', seconds: 30, unmute: true, expectedCourseId: 'c-ui' });
+    assert.deepEqual(seekCalls[0], { sectionId: 'sec-ui1', seconds: 30, play: true, expectedCourseId: 'c-ui' });
+
+    // Prev / Next stepping browses neighboring raw segments in margin & updates seek target cleanly
+    evCard.querySelector('[data-action="kg-evidence-prev"]').click();
+    assert.match(evCard.querySelector('[data-ev-current]').textContent, /开场回顾/u, '点「上一段」应切换到上一段原字幕');
+    assert.equal(evCard.querySelector('[data-action="kg-evidence-prev"]').disabled, true);
+    assert.equal(evCard.querySelector('[data-action="kg-evidence-seek"]').dataset.seekSeconds, '0');
+    evCard.querySelector('[data-action="kg-evidence-return"]').click();
+    assert.match(evCard.querySelector('[data-ev-current]').textContent, /提示词注入可诱导智能体越权/u, '点「回到原引」应回到原命中段');
+    evCard.querySelector('[data-action="kg-evidence-next"]').click();
+    assert.match(evCard.querySelector('[data-ev-current]').textContent, /最小权限控制/u, '点「下一段」应切换到下一段原字幕');
+    assert.equal(evCard.querySelector('[data-action="kg-evidence-next"]').disabled, true);
 
     // 2. Unverified citations render with independent unverified style, NO data-seek-seconds, expandable to inspect AI output
     const unverifiedBtn = kpItems[1].querySelector('[data-cite-status="unverified"]');
@@ -669,7 +680,7 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
     assert.equal(seekCalls.length, 1, '点击未核实引用绝不触发跳播');
     const unvCard = modal.querySelector('[data-kg-margin-evidence] [data-kg-unverified-card]');
     assert.ok(unvCard);
-    assert.equal(unvCard.querySelector('[data-action="kg-evidence-seek-unmute"]'), null, '未核实引用不得展示为已核对可跳播证据');
+    assert.equal(unvCard.querySelector('[data-action="kg-evidence-seek"]'), null, '未核实引用不得展示为已核对可跳播证据');
     assert.match(unvCard.textContent, /S99/u);
     assert.match(unvCard.textContent, /AI 幻觉编造的段落/u);
 
@@ -728,50 +739,52 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
   }
 });
 
-test('跳播并开声安全保护：正常定位开声、运行中跨节不强行切节、播放器不在本课节给出明确提示', () => {
+test('跳转播放安全保护：定位并恢复播放且保留用户原静音/音量设置、运行中跨节不强行切节、播放器不在本课节给出明确提示', () => {
   const dom = new JSDOM('<body><video></video></body>', { url: 'https://wangda.chinamobile.com/#/study/course/detail/c1/6' });
   try {
     const win = dom.window;
     const video = win.document.querySelector('video');
     Object.defineProperty(video, 'duration', { value: 180, configurable: true });
+    Object.defineProperty(video, 'paused', { value: true, configurable: true });
     video.muted = true;
-    video.volume = 0;
-    video.play = () => Promise.resolve();
+    video.volume = 0.25;
+    let playCount = 0;
+    video.play = () => { playCount += 1; return Promise.resolve(); };
 
-    // 1. Paused queue + unmute: true -> seeks AND unmutes safely
-    const rUnmute = seekCourseTime({
+    // 1. Paused queue + play: true -> seeks & calls play(), NEVER alters user's muted/volume settings
+    const rPlay = seekCourseTime({
       win,
       pageWin: {},
       adapter: { read: () => ({ kind: 'course', courseId: 'c1', activeSectionId: 's1' }) },
       sectionId: 's1',
       seconds: 35,
       queueRunning: false,
-      unmute: true,
+      play: true,
       expectedCourseId: 'c1',
     });
-    assert.equal(rUnmute.ok, true);
-    assert.equal(rUnmute.unmuted, true);
+    assert.equal(rPlay.ok, true);
     assert.equal(video.currentTime, 35);
-    assert.equal(video.muted, false);
-    assert.ok(video.volume > 0);
+    assert.equal(playCount, 1);
+    assert.equal(video.muted, true, '跳转播放不得擅自改动用户手动设置的静音状态');
+    assert.equal(video.volume, 0.25, '跳转播放不得擅自改动用户音量');
+    assert.doesNotMatch(rPlay.message, /开声|静音/u);
 
-    // 2. Running queue + unmute: true on same section -> seeks & unmutes freely (no auto-mute restriction)
-    video.muted = true;
-    const rRunningUnmute = seekCourseTime({
+    // 2. Running queue + same section -> seeks & plays freely without muting/unmuting
+    const rRunning = seekCourseTime({
       win,
       pageWin: {},
       adapter: { read: () => ({ kind: 'course', courseId: 'c1', activeSectionId: 's1' }) },
       sectionId: 's1',
       seconds: 50,
       queueRunning: true,
-      unmute: true,
+      play: true,
       expectedCourseId: 'c1',
     });
-    assert.equal(rRunningUnmute.ok, true);
+    assert.equal(rRunning.ok, true);
     assert.equal(video.currentTime, 50);
-    assert.equal(video.muted, false);
-    assert.equal(rRunningUnmute.unmuted, true);
-    assert.doesNotMatch(rRunningUnmute.message, /挂课/u);
+    assert.equal(playCount, 2);
+    assert.equal(video.muted, true);
+    assert.doesNotMatch(rRunning.message, /挂课|开声/u);
 
     // 3. Player not on current section (and not on course page) -> explicit warning, never silent fail
     const rWrongSec = seekCourseTime({

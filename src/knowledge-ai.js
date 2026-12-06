@@ -3460,7 +3460,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
       }
     },
     getLastCourseData: () => lastCourseData,
-    seek({ sectionId, seconds, unmute = false, expectedCourseId = null }) {
+    seek({ sectionId, seconds, play = true, expectedCourseId = null }) {
       const state = controller?.getState?.();
       const targetCid = expectedCourseId || lastCourseData?.courseId || null;
       const live = getLiveRouteInfo();
@@ -3479,7 +3479,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
           degraded: true,
           crossCourse: true,
           targetCourseId: targetCid,
-          message: '当前不在该课程播放页，可点击前往该课程后再跳播。',
+          message: '当前不在该课程播放页，可进入该课程后再跳转播放。',
         };
       }
       const queueRunning = Boolean(state && ['running', 'preparing'].includes(state.status));
@@ -3490,7 +3490,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
         sectionId,
         seconds,
         queueRunning,
-        unmute,
+        play,
         expectedCourseId: targetCid,
       });
     },

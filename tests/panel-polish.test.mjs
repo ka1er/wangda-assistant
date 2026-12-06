@@ -552,3 +552,74 @@ test('纯单视频 AI 讲义交互：默认仅解读当前视频、不展示全�
     dom.window.close();
   }
 });
+
+test('三标签收口、单视频去重顶栏、自测未交卷防剧透、边注固定操作栏与问答收起自适应', async () => {
+  const { dom, win, root, panel, openModal } = createModalFixture({ withSubtitles: true });
+  try {
+    saveSectionQuiz(win, 'c-polish', 'sec-1', {
+      cachedAt: Date.now(),
+      questions: [{
+        id: 'q-nospoil',
+        type: 'choice',
+        question: '高风险割接前必须执行什么流程？',
+        options: ['A. 直接操作', 'B. 双人复核'],
+        correctIndex: 1,
+        answerLetter: 'B',
+        explanation: '原字幕明确强调高风险变更前必须执行双人复核 [S01]。',
+        segId: 'S01',
+        seconds: 0,
+      }],
+      attempt: { answers: {}, submitted: false, submittedAt: null },
+    });
+
+    const modal = await openModal();
+
+    // 1. Only 3 clean tabs: 讲义 / 自测 / 导图
+    assert.deepEqual([...modal.querySelectorAll('.kg-tabs button')].map(b => b.textContent), ['讲义', '自测', '导图']);
+    assert.equal(modal.querySelector('[data-action="kg-tab-detail"]'), null);
+    assert.equal(modal.querySelector('[data-action="kg-tab-md"]'), null);
+
+    // 2. Single-video course hides redundant dropdown picker, preserves "历史归档" badge for offline archive view, and keeps healthy header quiet
+    assert.equal(modal.querySelector('[data-kg-section-picker]').parentElement.hidden, true, '单视频课程不应显示只有 1 项的视频切换下拉框');
+    assert.equal(modal.querySelector('[data-kg-scope]').hidden, false, '历史归档视角应保留「历史归档」徽章');
+    assert.equal(modal.querySelector('[data-kg-scope]').textContent, '历史归档');
+    assert.equal(modal.querySelector('[data-kg-meta-summary]').textContent, '用量 ⓘ', '正常抓到字幕时顶栏只显示用量 ⓘ');
+
+    // 3. Collapsing Q&A marks data-qa-collapsed="true" on marginCol so evidence card expands cleanly
+    const marginCol = modal.querySelector('[data-kg-margin]');
+    assert.equal(marginCol.dataset.qaCollapsed, 'false');
+    modal.querySelector('[data-action="kg-qa-toggle"]').click();
+    assert.equal(marginCol.dataset.qaCollapsed, 'true', '收起课节问答后右侧边注应解除限高撑满空间');
+    const allCss = [...root.querySelectorAll('style')].map(s => s.textContent).join('\n');
+    assert.match(allCss, /\.kg-margin-col\[data-qa-collapsed="true"\] \.kg-margin-evidence\{flex:1 1 auto;max-height:none\}/u);
+    assert.match(allCss, /\.kg-ev-scroll\{flex:1 1 auto;min-height:0;overflow-y:auto;/u);
+    assert.match(allCss, /\.kg-ev-actions\{flex-shrink:0;/u);
+    assert.doesNotMatch(allCss, /\.kg-evidence-card\{[^}]*overflow:hidden/u, '边注卡包装层不应裁切内部按钮焦点环');
+    assert.match(allCss, /@media \(max-width:860px\)\{[\s\S]*\.kg-margin-col\{overflow-y:auto\}\.kg-margin-evidence\{flex:0 0 auto;max-height:none;overflow:visible;/u, '窄桌面下边注区不得被 46% 高度和 overflow:hidden 压死');
+
+    // 4. Manual citation click in 讲义 -> switching to unsubmitted 自测 STILL clears margin evidence (no spoiler!)
+    const kpCiteBtn = modal.querySelector('.kg-kp-item [data-cite-status="verified"]');
+    kpCiteBtn.click(); // clears autoPreview and pins manually selected citation
+    assert.ok(modal.querySelector('[data-kg-margin-evidence] [data-kg-evidence-card]'));
+    modal.querySelector('[data-action="kg-tab-quiz"]').click();
+    assert.equal(modal.querySelector('[data-action="kg-ai-section"]').hidden, true, '自测页隐藏顶部讲义解读主按钮避免与用 AI 出题竞争');
+    assert.equal(modal.querySelector('[data-kg-quiz-item="q-nospoil"] .kg-card-head [data-cite-status]'), null, '未交卷前题干头部不直接露出引用角标剧透');
+    assert.equal(modal.querySelector('[data-kg-margin-evidence] [data-kg-evidence-card]'), null, '切到未交卷自测页必须清空讲义页手动点开的边注防止剧透');
+
+    // 5. After submitting quiz -> citation button appears & margin auto-previews; clicking 重做本题组 clears manual citation cleanly
+    const optB = modal.querySelector('input[name="wd-quiz-sec-1-q-nospoil"][value="1"]');
+    optB.checked = true; optB.dispatchEvent(new win.Event('change', { bubbles: true }));
+    modal.querySelector('[data-action="kg-quiz-submit"]').click();
+    const quizCiteBtn = modal.querySelector('[data-kg-quiz-item="q-nospoil"] .kg-card-head [data-cite-status="verified"]');
+    assert.ok(quizCiteBtn, '交卷后题干应展示核验引用角标');
+    assert.ok(modal.querySelector('[data-kg-margin-evidence] [data-kg-evidence-card]'), '交卷后右侧边注可自动预览首题原字幕核对');
+    quizCiteBtn.click(); // manual click removes autoPreview flag
+    assert.ok(modal.querySelector('[data-kg-margin-evidence] [data-kg-evidence-card]'));
+    const resetBtn = [...modal.querySelectorAll('[data-kg-quiz-score] button')].find(b => b.textContent === '重做本题组');
+    resetBtn.click();
+    assert.equal(modal.querySelector('[data-kg-margin-evidence] [data-kg-evidence-card]'), null, '点击重做本题组后必须清空上轮手点的原字幕边注');
+  } finally {
+    panel.destroy();
+    dom.window.close();
+  }
+});

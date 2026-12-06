@@ -4616,9 +4616,9 @@ function buildZeroAiSectionTree(section, highlights = []) {
     if (chosenSummary.length) {
       base.summary = chosenSummary.map(s => s.text).join('');
     } else if (sectionKeywords.length >= 2) {
-      base.summary = `本节围绕${sectionKeywords.slice(0, 4).join('、')}展开讲解，可切换至细读时间轴查看完整字幕。`;
+      base.summary = `本节围绕${sectionKeywords.slice(0, 4).join('、')}展开讲解，点击要点角标可在右侧对照原字幕。`;
     } else {
-      base.summary = '本节已提取字幕时间轴，可切换至细读标签查看完整讲稿。';
+      base.summary = '本节已提取原字幕分段，点击要点角标可在右侧对照原话。';
     }
 
     // 3. Build 2~4 compact topic groups with complete topic names and complete point sentences (no "…")
@@ -4672,23 +4672,6 @@ function buildZeroAiSectionTree(section, highlights = []) {
 
     // 4. Contextual complete-sentence glossary (no "课程提及：" prefix, no "…", tagged with importance)
     base.glossary = wdKvttExtractZeroAiGlossary(segmented, sectionTitle, base.keyPoints, 6);
-
-    // 5. Complete-sentence self-check quiz
-    base.quiz = base.outline.slice(0, 3)
-      .map(topic => {
-        const cleanTopic = topic.name.replace(/（[^）]*）$/u, '').trim();
-        const ans = topic.points.slice(0, 2).map(p => p.text).join('');
-        if (!cleanTopic || !ans) return null;
-        return {
-          question: `关于「${cleanTopic}」，本节核心结论是什么？`,
-          answer: ans,
-          seconds: topic.points[0]?.seconds ?? null,
-          timestamp: topic.points[0]?.timestamp || '',
-          ...(topic.points[0]?.segId ? { segId: topic.points[0].segId, refKey: topic.points[0].refKey, citationStatus: 'verified' } : {}),
-          zeroAi: true,
-        };
-      })
-      .filter(Boolean);
     return base;
   }
 
@@ -4827,7 +4810,7 @@ function buildZeroAiGuide(courseData, options = {}) {
   // Build substantive course-level overview (NOT a mechanical title list, ZERO ellipsis)
   let overview = '';
   if (sections.length === 1) {
-    overview = sections[0].summary || '本节已提取字幕时间轴，可切换至细读标签查看完整讲稿。';
+    overview = sections[0].summary || '本节已提取原字幕分段，点击要点角标可在右侧对照原话。';
   } else if (captioned.length > 0) {
     const thesisSentences = [];
     for (const sec of captioned) {
@@ -4849,9 +4832,9 @@ function buildZeroAiGuide(courseData, options = {}) {
         ? `本课围绕${themeNotCovered.join('、')}等主线展开：${first}`
         : first;
     } else if (courseThemes.length >= 2) {
-      overview = `本课围绕${courseThemes.slice(0, 4).join('、')}展开讲解，可在下方展开细读时间轴查看完整字幕。`;
+      overview = `本课围绕${courseThemes.slice(0, 4).join('、')}展开讲解，点击下方要点角标可在右侧对照原字幕。`;
     } else {
-      overview = `本课已完成 ${captioned.length} 节字幕整理，可切换至细读标签查看完整时间轴。`;
+      overview = `本课已完成 ${captioned.length} 节字幕整理，点击要点角标可在右侧对照原话。`;
     }
   } else {
     overview = `本课无字幕：共 ${sections.length} 节，均未检测到可用 AI 字幕，因此无法生成时间轴导览、AI 问答与出题。`;
@@ -6020,7 +6003,7 @@ async function collectCourseSubtitles({ win, pageWin = win, scope = 'course', se
   };
 }
 
-function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queueRunning = false, unmute = false, expectedCourseId = null } = {}) {
+function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queueRunning = false, play = true, expectedCourseId = null } = {}) {
   const secNum = Number(seconds);
   if (!Number.isFinite(secNum) || secNum < 0) {
     return { ok: false, degraded: true, message: '无效的时间点，无法定位。' };
@@ -6062,7 +6045,7 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
         switchedSection: true,
         notOnSection: true,
         degraded: true,
-        message: `当前播放器不在本课节，已切换至目标课节，待播放器加载后可定位至 ${timeText}（如未自动跳转请再点一次「跳播并开声」）。`,
+        message: `当前播放器不在本课节，已切换至目标课节，待播放器加载后可定位至 ${timeText}（如未自动跳转请再点一次「跳转播放」）。`,
       };
     }
     return {
@@ -6073,41 +6056,28 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
     };
   }
 
-  const applyUnmuteIfRequested = () => {
-    if (!unmute) return { unmuted: false, suffix: '' };
-    let didUnmute = false;
+  const resumePlaybackIfRequested = () => {
+    if (!play) return;
     try {
       const vjs = resolveActiveVjsPlayer(pageWin, doc)?.player;
-      if (vjs) {
-        if (typeof vjs.muted === 'function') { vjs.muted(false); didUnmute = true; }
-        if (typeof vjs.volume === 'function' && Number(vjs.volume()) === 0) vjs.volume(0.8);
-        if (typeof vjs.paused === 'function' && vjs.paused() && typeof vjs.play === 'function') {
-          Promise.resolve(vjs.play()).catch(() => {});
-        }
+      if (vjs && typeof vjs.paused === 'function' && vjs.paused() && typeof vjs.play === 'function') {
+        Promise.resolve(vjs.play()).catch(() => {});
       }
     } catch { /* ignore */ }
     try {
       const media = [...(doc?.querySelectorAll?.('video,audio') || [])].find(el => el.isConnected && !el.hidden);
-      if (media) {
-        media.muted = false;
-        if (Number(media.volume) === 0) media.volume = 0.8;
-        didUnmute = true;
-        if (media.paused && typeof media.play === 'function') {
-          Promise.resolve(media.play()).catch(() => {});
-        }
+      if (media && media.paused && typeof media.play === 'function') {
+        Promise.resolve(media.play()).catch(() => {});
       }
     } catch { /* ignore */ }
-    return didUnmute
-      ? { unmuted: true, suffix: '并已开声' }
-      : { unmuted: false, suffix: '（未检测到可开声媒体，请手动取消静音）' };
   };
 
   // 1. Platform native askbar event bus (verified in study.js: seekHighlightPoint -> study.player.seek)
   try {
     if (typeof pageWin?.app?.askbar?.trigger === 'function') {
       pageWin.app.askbar.trigger('study.player.seek', secNum);
-      const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'askbar', unmuted: audio.unmuted, message: `已定位播放至 ${timeText}${audio.suffix}` };
+      resumePlaybackIfRequested();
+      return { ok: true, method: 'askbar', message: play ? `已跳转播放至 ${timeText}` : `已定位至 ${timeText}` };
     }
   } catch { /* fall through */ }
 
@@ -6116,8 +6086,8 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
     const vjs = resolveActiveVjsPlayer(pageWin, doc)?.player;
     if (vjs && typeof vjs.currentTime === 'function') {
       vjs.currentTime(secNum);
-      const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'videojs', unmuted: audio.unmuted, message: `已定位播放器至 ${timeText}${audio.suffix}` };
+      resumePlaybackIfRequested();
+      return { ok: true, method: 'videojs', message: play ? `已跳转播放至 ${timeText}` : `已定位播放器至 ${timeText}` };
     }
   } catch { /* fall through */ }
 
@@ -6126,8 +6096,8 @@ function seekCourseTime({ win, pageWin = win, adapter, sectionId, seconds, queue
     const media = [...(doc?.querySelectorAll?.('video,audio') || [])].find(el => el.isConnected && !el.hidden);
     if (media && Number.isFinite(media.duration || 0)) {
       media.currentTime = secNum;
-      const audio = applyUnmuteIfRequested();
-      return { ok: true, method: 'html5-media', unmuted: audio.unmuted, message: `已定位媒体至 ${timeText}${audio.suffix}` };
+      resumePlaybackIfRequested();
+      return { ok: true, method: 'html5-media', message: play ? `已跳转播放至 ${timeText}` : `已定位媒体至 ${timeText}` };
     }
   } catch { /* fall through */ }
 
@@ -10264,7 +10234,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
       }
     },
     getLastCourseData: () => lastCourseData,
-    seek({ sectionId, seconds, unmute = false, expectedCourseId = null }) {
+    seek({ sectionId, seconds, play = true, expectedCourseId = null }) {
       const state = controller?.getState?.();
       const targetCid = expectedCourseId || lastCourseData?.courseId || null;
       const live = getLiveRouteInfo();
@@ -10283,7 +10253,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
           degraded: true,
           crossCourse: true,
           targetCourseId: targetCid,
-          message: '当前不在该课程播放页，可点击前往该课程后再跳播。',
+          message: '当前不在该课程播放页，可进入该课程后再跳转播放。',
         };
       }
       const queueRunning = Boolean(state && ['running', 'preparing'].includes(state.status));
@@ -10294,7 +10264,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
         sectionId,
         seconds,
         queueRunning,
-        unmute,
+        play,
         expectedCourseId: targetCid,
       });
     },
@@ -12458,21 +12428,12 @@ function createPanel(win, controller, version, knowledge = null) {
     '.kg-points{list-style:none;margin:var(--space-xs) 0 var(--space-2xs) var(--space-sm);padding:0}',
     '.kg-points li{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:var(--space-xs);padding:var(--space-xs) var(--space-2xs);border-top:1px dashed var(--border);font-size:13.5px;color:var(--text-2);line-height:1.6;transition:background var(--dur-micro) var(--ease-out)}',
     '.kg-points li>span{flex:1;min-width:0;white-space:normal;overflow-wrap:break-word}',
-    '.kg-quiz-list{display:flex;flex-direction:column}',
-    '.kg-quiz-item{border:0;border-top:1px solid var(--border);padding:var(--space-sm) 0;background:transparent}',
-    '.kg-quiz-q{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-xs);font-size:14px;font-weight:500;color:var(--text);line-height:1.6}',
-    '.kg-quiz-q>span{flex:1;min-width:0;overflow-wrap:break-word}',
-    '.kg-quiz-actions{display:flex;align-items:center;gap:var(--space-xs);flex-shrink:0}',
-    '.kg-quiz-ans{margin-top:var(--space-xs);padding:var(--space-xs) var(--space-sm);background:var(--surface);border-left:2px solid var(--success);border-radius:0 var(--radius-sm) var(--radius-sm) 0;font-size:13.5px;color:var(--text);line-height:1.65;overflow-wrap:break-word}',
     '.kg-glossary-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:var(--space-md) var(--space-lg)}',
     '.kg-term-item{border:0;border-top:1px solid var(--border);padding:var(--space-xs) 0 var(--space-2xs);background:transparent;display:flex;flex-direction:column;gap:var(--space-2xs);min-width:0}',
     '.kg-term-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap}.kg-term-title-wrap{display:inline-flex;align-items:baseline;gap:var(--space-xs);min-width:0;flex-wrap:wrap}.kg-term-head strong{font-size:13.5px;color:var(--text);overflow-wrap:break-word}',
     '.kg-term-tag{font-size:11.5px;font-weight:500;color:var(--text-3)}',
     '.kg-term-tag[data-core="true"]{color:var(--accent-text);font-weight:600}',
     '.kg-term-def{font-size:13px;color:var(--text-2);margin:0;line-height:1.62;white-space:normal;overflow-wrap:break-word}',
-    '.kg-timeline-item{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-xs);padding:var(--space-xs) var(--space-2xs);border-bottom:1px solid var(--border);font-size:13.5px}.kg-timeline-item:last-child{border-bottom:0}',
-    '.kg-timeline-text{flex:1;min-width:0;color:var(--text);overflow-wrap:break-word;line-height:1.65}',
-    '.kg-timeline-seg-badge{font-size:12px;font-family:var(--mono);font-weight:500;color:var(--accent-text);font-variant-numeric:tabular-nums;flex-shrink:0}',
     '.kg-cite-btn{min-height:24px;padding:var(--space-3xs) var(--space-2xs);font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums;border:0;border-bottom:1px solid var(--accent-border);border-radius:0;background:transparent;color:var(--accent-text);flex-shrink:0;font-weight:500}',
     '.kg-cite-btn:hover:not(:disabled){background:var(--accent-soft);border-bottom-color:var(--accent)}',
     '.kg-cite-btn[data-cite-active="true"],.kg-inline-cite[data-cite-active="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);border-radius:var(--radius-xs);padding:var(--space-3xs) var(--space-xs);font-weight:500}',
@@ -12483,24 +12444,28 @@ function createPanel(win, controller, version, knowledge = null) {
     '[data-cite-highlighted="true"]{background:var(--select-bg)!important;border-top-color:var(--select-border)!important}',
     '.kg-kp-item[data-cite-highlighted="true"] .kg-kp-num{color:var(--accent-text);font-weight:600}',
     '.kg-mini-btn{min-height:26px;padding:var(--space-3xs) var(--space-xs);font-size:12px;flex-shrink:0}',
-    '.kg-md-pane{padding:var(--space-lg) var(--space-xl)}.kg-md-pane pre{margin:0;max-height:100%;overflow:auto}',
     '.kg-sec-picker-wrap{display:flex;align-items:center;gap:var(--space-xs);min-width:0}.kg-sec-picker{width:auto;min-width:170px;max-width:240px;padding:var(--space-2xs) var(--space-xs);font-size:12.5px;min-height:30px;border:0;border-bottom:1px solid var(--border-strong);border-radius:var(--radius-xs) var(--radius-xs) 0 0;background:var(--surface)}',
     '.kg-margin-col{background:var(--surface);color:var(--text);display:flex;flex-direction:column;min-height:0;overflow:hidden}',
-    '.kg-margin-evidence{flex:0 1 auto;max-height:54%;overflow-y:auto;padding:var(--space-md) var(--space-lg);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:var(--space-xs)}',
-    '.kg-margin-label-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);padding-bottom:var(--space-xs);border-bottom:1px solid var(--border);font-size:12.5px;color:var(--text-3)}',
+    '.kg-margin-evidence{flex:0 1 auto;max-height:54%;min-height:0;overflow:hidden;padding:var(--space-md) var(--space-lg);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:var(--space-xs)}',
+    '.kg-margin-col[data-qa-collapsed="true"] .kg-margin-evidence{flex:1 1 auto;max-height:none}',
+    '.kg-margin-col[data-qa-collapsed="true"] .kg-qa-dock{flex:0 0 auto}',
+    '.kg-margin-label-row{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);padding-bottom:var(--space-xs);border-bottom:1px solid var(--border);font-size:12.5px;color:var(--text-3)}',
     '.kg-margin-label-row strong{color:var(--text);font-weight:600}',
-    '.kg-margin-empty{font-size:12.5px;line-height:1.65;color:var(--text-3);padding:var(--space-xs) 0}',
-    '.kg-evidence-slot{width:100%;animation:wdMarginFade var(--dur-short) var(--ease-out)}',
-    '.kg-evidence-card{border:0;background:transparent;color:var(--text);padding:0;font-size:13px;line-height:1.68;display:flex;flex-direction:column;gap:var(--space-xs)}',
+    '.kg-margin-empty{flex-shrink:0;font-size:12.5px;line-height:1.65;color:var(--text-3);padding:var(--space-xs) 0}',
+    '.kg-margin-evidence-host{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}',
+    '.kg-evidence-slot{flex:1 1 auto;min-height:0;width:100%;display:flex;flex-direction:column;animation:wdMarginFade var(--dur-short) var(--ease-out)}',
+    '.kg-evidence-card{flex:1 1 auto;min-height:0;border:0;background:transparent;color:var(--text);padding:0;font-size:13px;line-height:1.68;display:flex;flex-direction:column;gap:var(--space-xs)}',
     '.kg-evidence-card.kg-evidence-unverified{border-left:2px solid var(--warn);padding-left:var(--space-sm);color:var(--warn)}',
-    '.kg-ev-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap;font-size:12px;font-family:var(--mono);color:var(--text-3)}',
+    '.kg-ev-head{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap;font-size:12px;font-family:var(--mono);color:var(--text-3)}',
+    '.kg-ev-head-right{display:inline-flex;align-items:center;gap:var(--space-xs);flex-shrink:0}',
     '.kg-ev-verified-tag{font-family:var(--sans);color:var(--success);font-weight:600}',
-    '.kg-ev-neighbor{padding:var(--space-3xs) 0 var(--space-3xs) var(--space-sm);border-left:1px solid var(--border-strong);color:var(--text-3);font-size:12.5px;line-height:1.6}',
-    '.kg-ev-neighbor span{display:block;font-size:11.5px;font-family:var(--mono);font-weight:600;margin-bottom:var(--space-3xs);color:var(--text-2)}',
-    '.kg-ev-current{padding:var(--space-3xs) 0 var(--space-3xs) var(--space-sm);border-left:2px solid var(--accent);background:transparent;color:var(--text);font-size:13.5px;line-height:1.72}',
-    '.kg-ev-current span{display:none}',
+    '.kg-ev-step-tag{font-family:var(--sans);color:var(--text-3);font-weight:500}',
+    '.kg-ev-return-btn{min-height:22px;padding:0 var(--space-2xs);font-size:11.5px;font-family:var(--sans);font-variant-numeric:tabular-nums}',
+    '.kg-ev-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:var(--space-2xs);display:flex;flex-direction:column;gap:var(--space-xs)}',
+    '.kg-ev-current{padding:var(--space-3xs) 0 var(--space-3xs) var(--space-sm);border-left:2px solid var(--accent);background:transparent;color:var(--text);font-size:13.5px;line-height:1.72;overflow-wrap:break-word}',
     '.kg-ev-current mark{background:var(--mark);color:var(--mark-text);padding:var(--space-3xs) var(--space-2xs);border-radius:2px;font-weight:500}',
-    '.kg-ev-actions{display:flex;align-items:center;gap:var(--space-xs);flex-wrap:wrap;padding-top:var(--space-2xs)}',
+    '.kg-ev-actions{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap;padding-top:var(--space-xs);border-top:1px solid var(--border)}',
+    '.kg-ev-nav{display:inline-flex;align-items:center;gap:var(--space-2xs);flex-shrink:0}',
     '.kg-ev-unverified-detail{padding:var(--space-xs) 0 0;border:0;border-top:1px dashed var(--border-strong);border-radius:0;background:transparent;color:var(--text-2);font-size:12.5px;line-height:1.62;display:flex;flex-direction:column;gap:var(--space-2xs)}',
     '.kg-qa-dock{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--surface);color:var(--text)}',
     '.kg-qa-bar{flex-shrink:0;padding:var(--space-sm) var(--space-lg) var(--space-xs);display:flex;flex-direction:column;align-items:stretch;gap:var(--space-2xs);font-size:12px;color:var(--text-3)}.kg-qa-bar strong{font-size:12.5px;color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}.kg-qa-bar-sub{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs)}.kg-qa-bar .diag-actions{flex-wrap:nowrap;gap:var(--space-2xs);flex-shrink:0;margin-left:auto}.kg-qa-bar .diag-actions button{white-space:nowrap;flex-shrink:0;min-height:24px;padding:var(--space-3xs) var(--space-xs);font-size:11.5px}',
@@ -12545,7 +12510,7 @@ function createPanel(win, controller, version, knowledge = null) {
     '.wd-toast-text{flex:1;min-width:0;overflow-wrap:break-word}',
     '.wd-toast-actions{display:inline-flex;align-items:center;gap:var(--space-2xs);flex-shrink:0}',
     '.ai-storage-warn{font-size:12px;line-height:1.5;color:var(--warn);background:var(--warn-soft);border-left:2px solid var(--warn);padding:var(--space-xs) var(--space-sm);margin:0 0 var(--space-xs)}',
-    '@media (max-width:860px){.kg-backdrop{padding:var(--space-xs)}.kg-dialog{width:100%;height:min(94dvh,880px)}.kg-head{padding:var(--space-sm) var(--space-md) 0}.kg-head-top,.kg-head-row2{gap:var(--space-xs)}.kg-tabs{gap:var(--space-sm);max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}.kg-tabs::-webkit-scrollbar{display:none}.kg-tabs button{margin-bottom:0}.kg-banner{padding:var(--space-xs) var(--space-md)}.kg-workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.25fr) minmax(220px,.75fr)}.kg-body{border-right:0;border-bottom:1px solid var(--border)}.kg-scroll{padding:var(--space-md)}.kg-source-callout{margin:calc(-1 * var(--space-md)) calc(-1 * var(--space-md)) 0;padding:var(--space-xs) var(--space-md)}.kg-margin-evidence{max-height:46%;padding:var(--space-sm) var(--space-md)}.kg-qa-bar{padding:var(--space-xs) var(--space-md) var(--space-2xs)}.kg-qa-thread{padding:var(--space-2xs) var(--space-md) var(--space-xs)}.kg-qa-input-row{padding:var(--space-xs) var(--space-md)}.kg-sec-picker{min-width:120px;max-width:180px}}',
+    '@media (max-width:860px){.kg-backdrop{padding:var(--space-xs)}.kg-dialog{width:100%;height:min(94dvh,880px)}.kg-head{padding:var(--space-sm) var(--space-md) 0}.kg-head-top,.kg-head-row2{gap:var(--space-xs)}.kg-tabs{gap:var(--space-sm);max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}.kg-tabs::-webkit-scrollbar{display:none}.kg-tabs button{margin-bottom:0}.kg-banner{padding:var(--space-xs) var(--space-md)}.kg-workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(280px,.85fr)}.kg-body{border-right:0;border-bottom:1px solid var(--border)}.kg-scroll{padding:var(--space-md)}.kg-source-callout{margin:calc(-1 * var(--space-md)) calc(-1 * var(--space-md)) 0;padding:var(--space-xs) var(--space-md)}.kg-margin-col{overflow-y:auto}.kg-margin-evidence{flex:0 0 auto;max-height:none;overflow:visible;padding:var(--space-sm) var(--space-md)}.kg-ev-scroll{max-height:140px}.kg-margin-col[data-qa-collapsed="true"] .kg-ev-scroll{max-height:none}.kg-qa-dock{flex:1 0 auto;min-height:160px}.kg-margin-col[data-qa-collapsed="true"] .kg-qa-dock{min-height:0}.kg-qa-bar{padding:var(--space-xs) var(--space-md) var(--space-2xs)}.kg-qa-thread{padding:var(--space-2xs) var(--space-md) var(--space-xs)}.kg-qa-input-row{padding:var(--space-xs) var(--space-md)}.kg-sec-picker{min-width:120px;max-width:180px}}',
     '@media (max-width:540px){.kg-backdrop{padding:0}.kg-dialog{height:100dvh;border-radius:0;border:0}.kg-head-top{flex-wrap:wrap}.kg-cmdi-logo{height:18px}.kg-title-wrap h2{font-size:16px}.kg-head-controls{margin-left:auto}.kg-kp-text{min-width:0}.kg-margin-label-row{flex-wrap:wrap}.kg-qa-bar-sub{flex-wrap:wrap}}',
   ].join(''));
   const shell = element('section'); shell.setAttribute('aria-label', '网大助手'); shell.dataset.collapsed = 'true';
@@ -13565,7 +13530,7 @@ function createPanel(win, controller, version, knowledge = null) {
   let kgViewingCourseId = null;
   let kgActiveTab = 'quick';
   let kgRunning = false;
-  let kgLastUsedAi = false;
+  let kgAiReady = false;
   let kgMapRenderedFor = null;
   let silentCaptureTimer = null;
   let lastSeenDoneKey = '';
@@ -13812,6 +13777,7 @@ function createPanel(win, controller, version, knowledge = null) {
       kgEscHandler = null;
     }
     kgRunning = false;
+    kgAiReady = false;
     kgQaBusy = false;
     kgQuizBusy = false;
     kgPendingQuestion = null;
@@ -13877,18 +13843,6 @@ function createPanel(win, controller, version, knowledge = null) {
     return '待核实';
   };
 
-  const focusDetailTimelineRow = refKey => {
-    if (!kgModal || !refKey) return;
-    switchKgTab('detail');
-    const prevActive = kgModal.detailPane.querySelectorAll('[data-cite-highlighted="true"]');
-    for (const node of prevActive) delete node.dataset.citeHighlighted;
-    const row = [...kgModal.detailPane.querySelectorAll('[data-timeline-ref-key]')].find(el => el.dataset.timelineRefKey === refKey);
-    if (row) {
-      row.dataset.citeHighlighted = 'true';
-      try { row.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); } catch { /* ignore */ }
-    }
-  };
-
   const formatUnverifiedLabel = reasonCode => {
     const tag = shortUnverifiedTag(reasonCode);
     return tag === '待核实' ? '待核实' : `待核实 · ${tag}`;
@@ -13899,6 +13853,7 @@ function createPanel(win, controller, version, knowledge = null) {
     for (const node of kgModal.dialog.querySelectorAll('[data-cite-highlighted="true"]')) delete node.dataset.citeHighlighted;
     for (const btn of kgModal.dialog.querySelectorAll('[data-cite-active="true"]')) delete btn.dataset.citeActive;
     kgModal.evidenceSlot.replaceChildren();
+    kgModal.evidenceSlot.hidden = true;
     kgModal.evidenceEmpty.hidden = false;
     delete kgModal.evidenceSlot.dataset.autoPreview;
   };
@@ -13922,6 +13877,7 @@ function createPanel(win, controller, version, knowledge = null) {
     if (useMargin) {
       resetMarginEvidence();
       kgModal.evidenceEmpty.hidden = true;
+      kgModal.evidenceSlot.hidden = false;
       if (autoPreview) kgModal.evidenceSlot.dataset.autoPreview = 'true';
     } else {
       const existingSlot = hostEl.querySelector(':scope > .kg-evidence-slot');
@@ -13950,14 +13906,23 @@ function createPanel(win, controller, version, knowledge = null) {
     if (citation.verified) {
       const resolvedSecId = citation.sectionId || sectionId || 'current';
       const resolvedIdx = segIdx || getSectionSegmentIndex(resolvedSecId);
-      const neighbors = citation.segId && resolvedIdx ? resolvedIdx.getNeighbors(citation.segId) : { prev: citation.prevSegment || null, current: null, next: citation.nextSegment || null };
-      const prevSeg = neighbors.prev || citation.prevSegment || null;
-      const nextSeg = neighbors.next || citation.nextSegment || null;
-      const curText = neighbors.current?.text || citation.excerpt || '';
-      const displayId = citation.displayId || (citation.segId ? `[${citation.segId}]` : '');
-      const timeRange = citation.endTimestamp && citation.endTimestamp !== citation.timestamp
-        ? `${citation.timestamp} ~ ${citation.endTimestamp}`
-        : (citation.timestamp || formatTimestamp(citation.seconds || 0));
+      const allSegments = Array.isArray(resolvedIdx?.segments) ? resolvedIdx.segments : [];
+      const fallbackCurrent = {
+        segId: citation.segId || null,
+        displayId: citation.displayId || (citation.segId ? `[${citation.segId}]` : ''),
+        startSec: Math.floor(citation.seconds || 0),
+        endSec: Math.floor(citation.seconds || 0),
+        timestamp: citation.timestamp || formatTimestamp(citation.seconds || 0),
+        endTimestamp: citation.endTimestamp || citation.timestamp || formatTimestamp(citation.seconds || 0),
+        text: citation.excerpt || '',
+      };
+      let stepList = allSegments;
+      let citedIdx = citation.segId ? allSegments.findIndex(s => s.segId === citation.segId) : -1;
+      if (citedIdx < 0) {
+        stepList = [citation.prevSegment || null, fallbackCurrent, citation.nextSegment || null].filter(Boolean);
+        citedIdx = stepList.indexOf(fallbackCurrent);
+      }
+      let viewIdx = citedIdx >= 0 ? citedIdx : 0;
 
       const card = element('div', '', slot);
       card.className = 'kg-evidence-card';
@@ -13966,58 +13931,87 @@ function createPanel(win, controller, version, knowledge = null) {
       if (citation.segId) card.dataset.segId = citation.segId;
       if (citation.refKey) card.dataset.refKey = citation.refKey;
 
-      const head = element('div', '', card); head.className = 'kg-ev-head';
-      element('span', `${displayId ? `${displayId} · ` : ''}${timeRange}`, head);
-      element('span', '✓ 已核对原文', head).className = 'kg-ev-verified-tag';
+      const renderVerifiedCard = () => {
+        card.replaceChildren();
+        const activeSeg = stepList[viewIdx] || fallbackCurrent;
+        const isOriginal = viewIdx === citedIdx;
+        const activeSegId = activeSeg.segId || citation.segId || '';
+        const displayId = activeSeg.displayId || (activeSegId ? `[${activeSegId}]` : '');
+        const startSec = isOriginal && Number.isFinite(citation.seconds)
+          ? Math.floor(citation.seconds)
+          : (Number.isFinite(activeSeg.startSec) ? Math.floor(activeSeg.startSec) : Math.floor(citation.seconds || 0));
+        const startTs = activeSeg.timestamp || formatTimestamp(startSec);
+        const endTs = activeSeg.endTimestamp || (Number.isFinite(activeSeg.endSec) ? formatTimestamp(activeSeg.endSec) : startTs);
+        const timeRange = endTs && endTs !== startTs ? `${startTs} ~ ${endTs}` : startTs;
+        if (activeSegId) card.dataset.activeSegId = activeSegId;
 
-      if (prevSeg && prevSeg.text) {
-        const prevBox = element('div', '', card); prevBox.className = 'kg-ev-neighbor'; prevBox.dataset.evNeighbor = 'prev';
-        element('span', `上一段 ${prevSeg.displayId || `[${prevSeg.segId}]`} · ${prevSeg.timestamp || formatTimestamp(prevSeg.startSec || 0)}`, prevBox);
-        element('div', prevSeg.text, prevBox);
-      }
+        const head = element('div', '', card); head.className = 'kg-ev-head';
+        element('span', `${displayId ? `${displayId} · ` : ''}${timeRange}`, head);
+        const headRight = element('span', '', head); headRight.className = 'kg-ev-head-right';
+        if (isOriginal) {
+          element('span', '✓ 已核对原文', headRight).className = 'kg-ev-verified-tag';
+        } else {
+          element('span', '邻段对照', headRight).className = 'kg-ev-step-tag';
+          const originLabel = citation.displayId || (citation.segId ? `[${citation.segId}]` : '原引');
+          const returnBtn = element('button', `回到 ${originLabel}`, headRight);
+          returnBtn.type = 'button';
+          returnBtn.className = 'ghost kg-ev-return-btn';
+          returnBtn.dataset.action = 'kg-evidence-return';
+          returnBtn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            viewIdx = citedIdx;
+            renderVerifiedCard();
+          });
+        }
 
-      const curBox = element('div', '', card); curBox.className = 'kg-ev-current'; curBox.dataset.evCurrent = '';
-      element('span', `命中原字幕 ${displayId} · ${timeRange}`, curBox);
-      const curBody = element('div', '', curBox);
-      appendHighlightedExcerpt(curBody, curText || '（原字幕片段已匹配）', citation.rawQuote || citation.rawNote || '');
+        const scrollBox = element('div', '', card); scrollBox.className = 'kg-ev-scroll';
+        const curBox = element('div', '', scrollBox); curBox.className = 'kg-ev-current'; curBox.dataset.evCurrent = '';
+        const curBody = element('div', '', curBox);
+        appendHighlightedExcerpt(
+          curBody,
+          activeSeg.text || '（原字幕片段已匹配）',
+          isOriginal ? (citation.rawQuote || citation.rawNote || '') : '',
+        );
 
-      if (nextSeg && nextSeg.text) {
-        const nextBox = element('div', '', card); nextBox.className = 'kg-ev-neighbor'; nextBox.dataset.evNeighbor = 'next';
-        element('span', `下一段 ${nextSeg.displayId || `[${nextSeg.segId}]`} · ${nextSeg.timestamp || formatTimestamp(nextSeg.startSec || 0)}`, nextBox);
-        element('div', nextSeg.text, nextBox);
-      }
-
-      const actions = element('div', '', card); actions.className = 'kg-ev-actions';
-      const seekUnmuteBtn = element('button', '▶ 跳播并开声', actions);
-      seekUnmuteBtn.type = 'button'; seekUnmuteBtn.className = 'kg-mini-btn';
-      seekUnmuteBtn.dataset.action = 'kg-evidence-seek-unmute';
-      seekUnmuteBtn.dataset.seekSeconds = String(Math.floor(citation.seconds || 0));
-      seekUnmuteBtn.addEventListener('click', ev => {
-        ev.stopPropagation();
-        (onSeek || handleKgSeek)({ sectionId: resolvedSecId, seconds: Math.floor(citation.seconds || 0), unmute: true });
-      });
-
-      const seekMutedBtn = element('button', '仅跳播', actions);
-      seekMutedBtn.type = 'button'; seekMutedBtn.className = 'kg-mini-btn ghost';
-      seekMutedBtn.dataset.action = 'kg-evidence-seek-only';
-      seekMutedBtn.dataset.seekSeconds = String(Math.floor(citation.seconds || 0));
-      seekMutedBtn.addEventListener('click', ev => {
-        ev.stopPropagation();
-        (onSeek || handleKgSeek)({ sectionId: resolvedSecId, seconds: Math.floor(citation.seconds || 0), unmute: false });
-      });
-
-      if (citation.refKey) {
-        const gotoDetailBtn = element('button', '定位细读', actions);
-        gotoDetailBtn.type = 'button'; gotoDetailBtn.className = 'kg-mini-btn ghost';
-        gotoDetailBtn.dataset.action = 'kg-evidence-goto-detail';
-        gotoDetailBtn.addEventListener('click', ev => {
+        const actions = element('div', '', card); actions.className = 'kg-ev-actions';
+        const seekBtn = element('button', '▶ 跳转播放', actions);
+        seekBtn.type = 'button'; seekBtn.className = 'kg-mini-btn';
+        seekBtn.dataset.action = 'kg-evidence-seek';
+        seekBtn.dataset.seekSeconds = String(startSec);
+        seekBtn.addEventListener('click', ev => {
           ev.stopPropagation();
-          focusDetailTimelineRow(citation.refKey);
+          (onSeek || handleKgSeek)({ sectionId: resolvedSecId, seconds: startSec, play: true });
         });
-      }
-      if (useMargin && !autoPreview && kgModal.marginEvidence) {
-        kgModal.marginEvidence.scrollTop = 0;
-      }
+
+        if (stepList.length > 1) {
+          const nav = element('div', '', actions); nav.className = 'kg-ev-nav';
+          const prevSeg = viewIdx > 0 ? stepList[viewIdx - 1] : null;
+          const nextSeg = viewIdx < stepList.length - 1 ? stepList[viewIdx + 1] : null;
+
+          const prevBtn = element('button', '上一段', nav);
+          prevBtn.type = 'button'; prevBtn.className = 'kg-mini-btn ghost';
+          prevBtn.dataset.action = 'kg-evidence-prev';
+          prevBtn.disabled = !prevSeg;
+          if (prevSeg) prevBtn.title = `查看上一段 ${prevSeg.displayId || (prevSeg.segId ? `[${prevSeg.segId}]` : '')} ${prevSeg.timestamp || ''}`.trim();
+          prevBtn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            if (viewIdx > 0) { viewIdx -= 1; renderVerifiedCard(); }
+          });
+
+          const nextBtn = element('button', '下一段', nav);
+          nextBtn.type = 'button'; nextBtn.className = 'kg-mini-btn ghost';
+          nextBtn.dataset.action = 'kg-evidence-next';
+          nextBtn.disabled = !nextSeg;
+          if (nextSeg) nextBtn.title = `查看下一段 ${nextSeg.displayId || (nextSeg.segId ? `[${nextSeg.segId}]` : '')} ${nextSeg.timestamp || ''}`.trim();
+          nextBtn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            if (viewIdx < stepList.length - 1) { viewIdx += 1; renderVerifiedCard(); }
+          });
+        }
+        scrollBox.scrollTop = 0;
+      };
+
+      renderVerifiedCard();
       return;
     }
 
@@ -14035,18 +14029,17 @@ function createPanel(win, controller, version, knowledge = null) {
     closeBtn.type = 'button'; closeBtn.className = 'kg-mini-btn ghost'; closeBtn.dataset.action = 'kg-evidence-close';
     closeBtn.addEventListener('click', ev => { ev.stopPropagation(); closeSelf(); });
 
-    element('div', `核验失败原因：${citation.reason || '该引用未能与本课节原字幕核对一致，请勿当作已核实依据。'}`, card);
+    const scrollBox = element('div', '', card); scrollBox.className = 'kg-ev-scroll';
+    element('div', `核验失败原因：${citation.reason || '该引用未能与本课节原字幕核对一致，请勿当作已核实依据。'}`, scrollBox);
 
-    const detailBox = element('div', '', card); detailBox.className = 'kg-ev-unverified-detail';
+    const detailBox = element('div', '', scrollBox); detailBox.className = 'kg-ev-unverified-detail';
     element('div', `AI 原始引用：${citation.rawRef || citation.displayId || '（未提供有效编号）'}`, detailBox);
     if (citation.rawQuote) element('div', `AI 引述内容：「${citation.rawQuote}」`, detailBox);
     if (citation.rawNote && citation.rawNote !== citation.rawQuote) element('div', `AI 依据说明：${citation.rawNote}`, detailBox);
     if (citation.excerpt) {
       element('div', `该编号 ${citation.displayId || ''} 对应的实际原字幕：「${citation.excerpt}」`, detailBox);
     }
-    if (useMargin && !autoPreview && kgModal.marginEvidence) {
-      kgModal.marginEvidence.scrollTop = 0;
-    }
+    scrollBox.scrollTop = 0;
   };
 
   const resolveCitationForItem = (item, sectionId) => {
@@ -14097,7 +14090,7 @@ function createPanel(win, controller, version, knowledge = null) {
       if (citation.segId) btn.dataset.segId = citation.segId;
       if (citation.refKey) btn.dataset.refKey = citation.refKey;
       btn.dataset.seekSeconds = String(Math.floor(citation.seconds || 0));
-      btn.title = '点击原地标黄并展开原字幕证据（再决定是否跳播开声）';
+      btn.title = '点击在右侧边注对照原字幕并跳转播放';
     } else {
       btn.textContent = formatUnverifiedLabel(citation.reasonCode);
       btn.className = 'kg-cite-btn kg-cite-unverified';
@@ -14179,7 +14172,7 @@ function createPanel(win, controller, version, knowledge = null) {
     } else if (!hasKey) {
       descText = '当前尚未配置 API Key，下方内容由本地字幕规则提炼（不消耗 token）；配置后即可使用 AI 解读当前视频。';
     } else {
-      descText = '已检测到本地 AI 配置，当前展示为本地速览（0 token）；点击「解读当前视频」即可生成完整 AI 讲义。';
+      descText = '已检测到本地 AI 配置，当前展示为本地摘要（0 token）；点击「解读当前视频」即可生成完整 AI 讲义。';
     }
     const descEl = element('div', descText, bodyBox);
     descEl.className = 'kg-source-callout-desc';
@@ -14209,7 +14202,7 @@ function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
-  const renderKnowledgeQuick = (container, tree, onSeek, onSwitchTab, resultMeta = {}) => {
+  const renderKnowledgeQuick = (container, tree, onSeek, resultMeta = {}) => {
     container.replaceChildren();
     const sections = Array.isArray(tree?.sections) ? tree.sections : [];
     if (!sections.length) { element('p', '暂无可展示的课节或字幕内容。', container).className = 'muted'; return; }
@@ -14364,10 +14357,27 @@ function createPanel(win, controller, version, knowledge = null) {
         }))
         .filter(topic => topic.points.length > 0);
       if (cleanOutline.length) {
-        element('div', '知识大纲', card).className = 'kg-subhead';
+        const outlineHead = element('div', '', card); outlineHead.className = 'kg-subhead';
+        element('span', `知识大纲 · ${cleanOutline.length}`, outlineHead);
+        const toggleAllBtn = element('button', '全部展开', outlineHead);
+        toggleAllBtn.type = 'button';
+        toggleAllBtn.className = 'kg-mini-btn ghost';
+        toggleAllBtn.dataset.action = 'kg-outline-toggle-all';
         const foldList = element('div', '', card); foldList.className = 'kg-fold-list'; foldList.dataset.kgOutline = '';
+        const foldNodes = [];
+        const syncToggleAllLabel = () => {
+          const allOpen = foldNodes.length > 0 && foldNodes.every(node => node.open);
+          toggleAllBtn.textContent = allOpen ? '全部收起' : '全部展开';
+        };
+        toggleAllBtn.addEventListener('click', () => {
+          const shouldOpen = !foldNodes.every(node => node.open);
+          for (const node of foldNodes) node.open = shouldOpen;
+          syncToggleAllLabel();
+        });
         for (const topic of cleanOutline) {
           const details = element('details', '', foldList); details.className = 'kg-topic-fold'; details.open = false;
+          details.addEventListener('toggle', syncToggleAllLabel);
+          foldNodes.push(details);
           const summary = element('summary', '', details);
           element('span', topic.name, summary);
           element('span', `${topic.points.length}`, summary).className = 'kg-topic-count';
@@ -14380,33 +14390,7 @@ function createPanel(win, controller, version, knowledge = null) {
         }
       }
 
-      // 4. Q&A Self-Check
-      const cleanQuiz = (Array.isArray(sec.quiz) ? sec.quiz : [])
-        .map(item => ({
-          ...item,
-          question: cleanDisplayText(item?.question || '', 120),
-          answer: cleanDisplayText(item?.answer || '', 220),
-        }))
-        .filter(item => item.question && item.answer);
-      if (cleanQuiz.length) {
-        element('div', `自测 · ${cleanQuiz.length}`, card).className = 'kg-subhead';
-        const qList = element('div', '', card); qList.className = 'kg-quiz-list'; qList.dataset.kgQuiz = '';
-        cleanQuiz.forEach((item, idx) => {
-          const qCard = element('div', '', qList); qCard.className = 'kg-quiz-item';
-          const qTop = element('div', '', qCard); qTop.className = 'kg-quiz-q';
-          element('span', `Q${idx + 1}. ${item.question}`, qTop);
-          const qActions = element('div', '', qTop); qActions.className = 'kg-quiz-actions';
-          createCitationBtn(qActions, { item, sectionId: sec.sectionId || 'current', hostEl: qCard, onSeek });
-          const ansBox = element('div', item.answer, qCard); ansBox.className = 'kg-quiz-ans'; ansBox.dataset.kgQuizAnswer = ''; ansBox.hidden = true;
-          const revealBtn = element('button', '答案', qActions); revealBtn.type = 'button'; revealBtn.className = 'kg-mini-btn ghost'; revealBtn.dataset.action = `kg-quiz-toggle-${sec.sectionIndex || 1}-${idx}`;
-          revealBtn.addEventListener('click', () => {
-            ansBox.hidden = !ansBox.hidden;
-            revealBtn.textContent = ansBox.hidden ? '答案' : '收起';
-          });
-        });
-      }
-
-      // 5. Glossary / Term Cards (complete plain-language definitions + importance tag, never truncated)
+      // 4. Glossary / Term Cards (complete plain-language definitions + importance tag, never truncated)
       const cleanGlossary = (Array.isArray(sec.glossary) ? sec.glossary : [])
         .map(g => ({
           ...g,
@@ -14430,82 +14414,6 @@ function createPanel(win, controller, version, knowledge = null) {
           createCitationBtn(tHead, { item: g, sectionId: sec.sectionId || 'current', hostEl: tCard, onSeek });
           element('p', g.definition, tCard).className = 'kg-term-def';
         }
-      }
-    }
-  };
-
-  const renderKnowledgeDetail = (container, tree, onSeek, resultMeta = {}) => {
-    container.replaceChildren();
-    const sections = Array.isArray(tree?.sections) ? tree.sections : [];
-    if (!sections.length) { element('p', '暂无课节内容。', container).className = 'muted'; return; }
-    renderSourceCallout(container, tree, resultMeta);
-    const silentSkipMixed = sections.length > 1 && tree?.hasAnySubtitle === true;
-    for (const sec of sections) {
-      if (sec.hasSubtitle === false && silentSkipMixed && sec.mode !== 'highlight') continue;
-      const card = element('div', '', container); card.className = 'kg-card';
-      const head = element('div', '', card); head.className = 'kg-card-head';
-      element('h3', `${sec.chapterTitle ? `${sec.chapterTitle} · ` : ''}${sec.title || '课节'}`, head);
-      const srcInfo = resolveSectionSourceBadge(sec, resultMeta);
-      const badge = element('span', srcInfo.text, head);
-      badge.className = 'kg-badge';
-      badge.dataset.tone = srcInfo.tone;
-      badge.dataset.kgSourceBadge = srcInfo.source;
-      if (sec.hasSubtitle === false) {
-        const noSubBox = element('div', '', card); noSubBox.className = 'kg-nosub-box'; noSubBox.dataset.kgNoSubtitleDetail = sec.sectionId || 'current';
-        element('strong', '本课无字幕', noSubBox);
-        const detailReason = String(sec.subtitleReason || '该课节没有可用的 AI 字幕，因此无法生成时间轴导览、AI 问答与出题。').replace(/^本课无字幕[：:]\s*/u, '');
-        element('div', detailReason, noSubBox);
-        if (sec.mode !== 'highlight') continue;
-      }
-      const cleanSecSummary = cleanDisplayText(sec.summary || '', 140);
-      if (cleanSecSummary) element('p', cleanSecSummary, card).className = 'kg-one-line';
-
-      const outline = Array.isArray(sec.outline) && sec.outline.length ? sec.outline : (Array.isArray(sec.topics) ? sec.topics : []);
-      const cleanOutline = outline
-        .map(topic => ({
-          name: cleanDisplayText(topic?.name || '主题', 40) || '主题',
-          points: (Array.isArray(topic?.points) ? topic.points : [])
-            .map(pt => ({ ...pt, text: cleanDisplayText(pt?.text || '', 80) }))
-            .filter(pt => pt.text),
-        }))
-        .filter(topic => topic.points.length > 0);
-      if (cleanOutline.length) {
-        element('div', '完整知识点', card).className = 'kg-subhead';
-        for (const topic of cleanOutline) {
-          const tHead = element('div', topic.name, card); tHead.className = 'settings-title';
-          const ul = element('ul', '', card); ul.className = 'kg-points';
-          for (const pt of topic.points) {
-            const li = element('li', '', ul);
-            element('span', pt.text, li);
-            createCitationBtn(li, { item: pt, sectionId: sec.sectionId || 'current', hostEl: li, onSeek });
-          }
-        }
-      }
-
-      if (Array.isArray(sec.timeline) && sec.timeline.length) {
-        element('div', `字幕时间轴 · ${sec.timeline.length}`, card).className = 'kg-subhead';
-        const tlBox = element('div', '', card); tlBox.dataset.kgTimeline = '';
-        sec.timeline.forEach((item, idx) => {
-          const segId = item.segId || `S${String(item.index || idx + 1).padStart(2, '0')}`;
-          const secId = sec.sectionId || 'current';
-          const refKey = item.refKey || `${secId}#${segId}`;
-          const row = element('div', '', tlBox);
-          row.className = 'kg-timeline-item';
-          row.dataset.timelineSegId = segId;
-          row.dataset.timelineRefKey = refKey;
-          const secNum = Number.isFinite(item.startSec) ? Math.floor(item.startSec) : 0;
-          const badgeBtn = element('span', `[${segId}] ${item.timestamp || formatTimestamp(secNum)}`, row);
-          badgeBtn.className = 'kg-timeline-seg-badge';
-          element('div', item.text || item.headline || '', row).className = 'kg-timeline-text';
-          const playBtn = element('button', '▶ 跳播并开声', row);
-          playBtn.type = 'button'; playBtn.className = 'kg-mini-btn ghost';
-          playBtn.dataset.action = 'kg-timeline-seek-unmute';
-          playBtn.dataset.seekSeconds = String(secNum);
-          playBtn.addEventListener('click', ev => {
-            ev.stopPropagation();
-            onSeek({ sectionId: secId, seconds: secNum, unmute: true });
-          });
-        });
       }
     }
   };
@@ -14548,7 +14456,7 @@ function createPanel(win, controller, version, knowledge = null) {
     }
     kgMapHandle = nextHandle;
     kgMapRenderedFor = token;
-    kgModal.engineFoot.textContent = '滚轮缩放，拖拽画布，点击节点折叠或点击时间跳播';
+    kgModal.engineFoot.textContent = '滚轮缩放，拖拽画布，点击节点折叠或点击时间跳转播放';
     if (kgActiveTab === 'map') fitSoon();
   };
 
@@ -14637,7 +14545,7 @@ function createPanel(win, controller, version, knowledge = null) {
         if (cite.segId) btn.dataset.segId = cite.segId;
         if (cite.refKey) btn.dataset.refKey = cite.refKey;
         btn.dataset.seekSeconds = String(Math.floor(cite.seconds || 0));
-        btn.title = `点击原地标黄并展开原字幕 ${cite.displayId || ''}（${cite.timestamp}）`;
+        btn.title = `点击在右侧边注对照原字幕 ${cite.displayId || ''}（${cite.timestamp}）`;
       } else {
         btn.className = 'kg-inline-cite kg-cite-unverified';
         btn.textContent = `待核实(${cite.rawRef || cite.displayId || '?'})`;
@@ -14687,7 +14595,7 @@ function createPanel(win, controller, version, knowledge = null) {
       kgFocusSectionId = String(focused.sectionId || 'current');
       kgModal.secPicker.value = kgFocusSectionId;
     }
-    kgModal.secPickerWrap.hidden = list.length === 0;
+    kgModal.secPickerWrap.hidden = kgActiveTab === 'map' || list.length <= 1;
   };
 
   const syncSubtitleDiagnosticsView = () => {
@@ -14698,10 +14606,8 @@ function createPanel(win, controller, version, knowledge = null) {
     const okCount = logs.length - failCount;
     kgModal.subDiagWrap.hidden = !hasLogs;
     kgModal.subDiagPre.textContent = hasLogs ? formatSubtitleDiagnosticsText(logs) : '';
-    kgModal.metaSummary.textContent = hasLogs
-      ? (okCount === 0
-        ? `字幕 ${logs.length} 路未命中 ⓘ`
-        : `用量 · 诊断 ${logs.length} 条 ⓘ`)
+    kgModal.metaSummary.textContent = hasLogs && okCount === 0
+      ? `字幕 ${logs.length} 路未命中 ⓘ`
       : '用量 ⓘ';
   };
 
@@ -14712,10 +14618,9 @@ function createPanel(win, controller, version, knowledge = null) {
     const noSubTip = '本视频无字幕：当前视频没有 AI 字幕，无法生成 AI 讲义、问答与出题';
 
     kgModal.secAiBtn.disabled = kgRunning || !focusedHasSub;
-    kgModal.secAiBtn.title = !focusedHasSub ? noSubTip : '使用 AI 解读当前选中的视频';
-    kgModal.quizAiBtn.disabled = kgRunning || kgQuizBusy || !focusedHasSub;
-    kgModal.quizAiBtn.title = !focusedHasSub ? noSubTip : '依据当前视频字幕用 AI 出题';
-    kgModal.regenBtn.disabled = kgRunning || !focusedHasSub;
+    kgModal.secAiBtn.title = !focusedHasSub
+      ? noSubTip
+      : (kgAiReady ? '重新使用 AI 解读当前视频（忽略本地缓存）' : '使用 AI 解读当前选中的视频');
     const hasKey = hasAiAuthConfigured(kg.getSettings());
     kgModal.qaInput.disabled = kgQaBusy || !focusedHasSub;
     kgModal.qaSendBtn.disabled = kgQaBusy || !hasKey || !focusedHasSub;
@@ -14735,8 +14640,12 @@ function createPanel(win, controller, version, knowledge = null) {
     const sessions = stored.sessions || [];
     const curSession = stored.session || null;
 
-    kgModal.qaTitle.textContent = `课节问答 · ${sectionTitle}`;
+    const allSecs = getAllCourseSections();
+    const courseTitle = String(kgLastResult?.tree?.courseTitle || '').trim();
+    const showSecInQaTitle = allSecs.length > 1 || (sectionTitle && sectionTitle !== '当前课节' && sectionTitle !== courseTitle);
+    kgModal.qaTitle.textContent = showSecInQaTitle ? `课节问答 · ${sectionTitle}` : '课节问答';
     kgModal.qaTitle.title = kgModal.qaTitle.textContent;
+    if (kgModal.marginCol) kgModal.marginCol.dataset.qaCollapsed = String(!kgQaExpanded);
     if (kgModal.qaSessionSelect) {
       kgModal.qaSessionSelect.replaceChildren();
       for (const s of sessions) {
@@ -14783,7 +14692,7 @@ function createPanel(win, controller, version, knowledge = null) {
         const emptyHint = hasKey
           ? (curSession?.kind === 'deepdive'
             ? `当前为全新独立错题深挖会话「${curSession.title}」（不会混入历史对话），确认下方预填提问后点击「发送」。`
-            : '暂无对话，输入问题后 AI 将只引用本节字幕编号 [Sxx] 并支持原地展开核验。')
+            : '暂无对话，输入问题后 AI 将只引用本节字幕编号 [Sxx]，点击引用即可在右侧边注核对原字幕。')
           : '需先配置 AI 后方可提问。';
         element('p', emptyHint, kgModal.qaThread).className = 'muted';
       } else {
@@ -14810,7 +14719,7 @@ function createPanel(win, controller, version, knowledge = null) {
                   if (c.segId) chip.dataset.segId = c.segId;
                   if (c.refKey) chip.dataset.refKey = c.refKey;
                   chip.dataset.seekSeconds = String(Math.floor(c.seconds || 0));
-                  chip.title = '点击原地标黄并展开原字幕证据';
+                  chip.title = '点击在右侧边注对照原字幕并跳转播放';
                 } else {
                   chip.textContent = `${formatUnverifiedLabel(c.reasonCode)} (${c.rawRef || '?'})`;
                   chip.className = 'kg-qa-cite kg-cite-unverified';
@@ -14926,8 +14835,8 @@ function createPanel(win, controller, version, knowledge = null) {
         setKgBanner(unverifiedCount > 0
           ? `已回答，检测到 ${unverifiedCount} 条未通过原字幕核验的引用（已标为「未核实」，点击可查看核验详情）。`
           : (res.contextMeta?.truncated
-            ? `已回答（超长课节按相关性选取 ${res.contextMeta.selectedSegments}/${res.contextMeta.totalSegments} 段字幕，点击引用可先原地核对原字幕再决定跳播）。`
-            : '已回答，点击引用编号可先原地标黄展开原字幕，再决定是否跳播并开声。'), unverifiedCount > 0 ? 'warn' : 'info');
+            ? `已回答（超长课节按相关性选取 ${res.contextMeta.selectedSegments}/${res.contextMeta.totalSegments} 段字幕，点击引用可在右侧边注核对原字幕并跳转播放）。`
+            : '已回答，点击引用编号可在右侧边注核对原字幕并跳转播放。'), unverifiedCount > 0 ? 'warn' : 'info');
       } else {
         kgModal.qaInput.value = question;
         const errMsg = res.error || 'AI 提问失败。';
@@ -14999,6 +14908,9 @@ function createPanel(win, controller, version, knowledge = null) {
     const sectionTitle = focused?.title || '当前课节';
     const hasKey = hasAiAuthConfigured(kg.getSettings());
     const stored = loadSectionQuiz(win, courseId, sectionId);
+    if (kgActiveTab === 'quiz' && (!stored || !stored.attempt?.submitted)) {
+      resetMarginEvidence();
+    }
 
     const headCard = element('div', '', container); headCard.className = 'kg-card';
     const headRow = element('div', '', headCard); headRow.className = 'kg-card-head';
@@ -15071,6 +14983,7 @@ function createPanel(win, controller, version, knowledge = null) {
       element('span', scoreText, scoreBar);
       const resetAns = element('button', '重做本题组', scoreBar); resetAns.type = 'button'; resetAns.className = 'kg-mini-btn ghost';
       resetAns.addEventListener('click', () => {
+        resetMarginEvidence();
         persistAttempt({ answers: {}, submitted: false, submittedAt: null });
         renderQuizPane();
       });
@@ -15083,10 +14996,12 @@ function createPanel(win, controller, version, knowledge = null) {
       const qHead = element('div', '', qCard); qHead.className = 'kg-card-head';
       const typeLabel = q.type === 'choice' ? '选择题' : '简答题';
       element('h3', `${idx + 1}. [${typeLabel}] ${q.question}`, qHead);
-      const qCiteBtn = createCitationBtn(qHead, { item: q, sectionId, hostEl: qCard, onSeek: handleKgSeek });
-      if (!firstQuizCitePreview && qCiteBtn && qCiteBtn.dataset.citeStatus === 'verified') {
-        const citeObj = resolveCitationForItem(q, sectionId);
-        if (citeObj?.verified) firstQuizCitePreview = { hostEl: qCard, triggerBtn: qCiteBtn, citation: citeObj, sectionId };
+      if (attempt.submitted) {
+        const qCiteBtn = createCitationBtn(qHead, { item: q, sectionId, hostEl: qCard, onSeek: handleKgSeek });
+        if (!firstQuizCitePreview && qCiteBtn && qCiteBtn.dataset.citeStatus === 'verified') {
+          const citeObj = resolveCitationForItem(q, sectionId);
+          if (citeObj?.verified) firstQuizCitePreview = { hostEl: qCard, triggerBtn: qCiteBtn, citation: citeObj, sectionId };
+        }
       }
 
       if (q.type === 'choice') {
@@ -15155,7 +15070,7 @@ function createPanel(win, controller, version, knowledge = null) {
       }
     });
 
-    if (kgActiveTab === 'quiz' && firstQuizCitePreview) {
+    if (kgActiveTab === 'quiz' && attempt.submitted && firstQuizCitePreview) {
       toggleInlineEvidence({
         ...firstQuizCitePreview,
         segIdx: getSectionSegmentIndex(firstQuizCitePreview.citation.sectionId || sectionId),
@@ -15191,6 +15106,7 @@ function createPanel(win, controller, version, knowledge = null) {
     const reqSectionId = focused.sectionId || 'current';
     clearQuizToasts();
     switchKgTab('quiz');
+    resetMarginEvidence();
     kgQuizBusy = true;
     syncKgAbortControls();
     renderQuizPane();
@@ -15266,7 +15182,7 @@ function createPanel(win, controller, version, knowledge = null) {
 
       const headControls = element('div', '', headTop); headControls.className = 'kg-head-controls';
       const metaFold = element('details', '', headControls); metaFold.className = 'kg-meta-fold'; metaFold.dataset.kgMetaFold = ''; metaFold.open = false;
-      const metaSummary = element('summary', '0 tokens ⓘ', metaFold); metaSummary.dataset.kgMetaSummary = '';
+      const metaSummary = element('summary', '用量 ⓘ', metaFold); metaSummary.dataset.kgMetaSummary = '';
       const metaBody = element('div', '', metaFold); metaBody.className = 'kg-meta-body';
       const estimateBar = element('div', '', metaBody); estimateBar.className = 'kg-estimate'; estimateBar.dataset.kgEstimate = '';
       const subDiagWrap = element('div', '', metaBody); subDiagWrap.dataset.kgSubDiag = ''; subDiagWrap.hidden = true;
@@ -15290,7 +15206,7 @@ function createPanel(win, controller, version, knowledge = null) {
       const headRow2 = element('div', '', head); headRow2.className = 'kg-head-row2';
       const tabs = element('div', '', headRow2); tabs.className = 'kg-tabs';
       const tabButtons = {};
-      for (const [id, label] of [['quick', '速览'], ['detail', '细读'], ['quiz', '自测'], ['map', '导图'], ['md', 'Markdown']]) {
+      for (const [id, label] of [['quick', '讲义'], ['quiz', '自测'], ['map', '导图']]) {
         const tb = button(`kg-tab-${id}`, label, tabs, () => switchKgTab(id), false);
         tb.setAttribute('aria-selected', String(id === kgActiveTab));
         tabButtons[id] = tb;
@@ -15314,18 +15230,15 @@ function createPanel(win, controller, version, knowledge = null) {
         kgActiveChatSessionId = null;
         await runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: false, preferCacheOnOpen: true });
       });
-      const secAiBtn = button('kg-ai-section', '解读当前视频', row2Right, () => runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: false }), false); secAiBtn.className = 'primary';
+      const secAiBtn = button('kg-ai-section', '解读当前视频', row2Right, () => runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: kgAiReady }), false); secAiBtn.className = 'primary';
       const abortBtn = button('kg-abort', '停止', row2Right, () => { kg.abort(); kgQaAbort?.abort?.(); kgQuizAbort?.abort?.(); }, false); abortBtn.className = 'danger'; abortBtn.hidden = true;
 
       const moreMenu = element('details', '', row2Right); moreMenu.className = 'kg-more-menu'; moreMenu.dataset.kgMoreMenu = '';
       element('summary', '更多 ▾', moreMenu);
       const morePanel = element('div', '', moreMenu); morePanel.className = 'kg-more-panel';
       const closeMore = () => { moreMenu.open = false; };
-      const quizAiBtn = button('kg-ai-quiz', '生成自测题', morePanel, () => { closeMore(); return runSectionQuiz({ forceRefresh: false }); }, false);
-      const zeroBtn = button('kg-zero-ai', '切换本地摘要', morePanel, () => { closeMore(); return runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: false, forceRefresh: false }); }, false); zeroBtn.title = '切换为本地字幕规则摘要（不消耗 AI token）';
-      const regenBtn = button('kg-regenerate', '重新生成', morePanel, () => { closeMore(); return runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: true, forceRefresh: true }); }, false); regenBtn.hidden = true;
-      element('div', '', morePanel).className = 'kg-more-sep';
-      const fitBtn = button('kg-fit', '导图自适应', morePanel, () => { closeMore(); kgMapHandle?.fit?.(); }, false);
+      const zeroBtn = button('kg-zero-ai', '切换本地摘要', morePanel, () => { closeMore(); return runKnowledge({ scope: 'section', sectionId: kgFocusSectionId, useAi: false, forceRefresh: false }); }, false); zeroBtn.title = '切换为本地字幕规则摘要（不消耗 AI token）'; zeroBtn.hidden = true;
+      const moreSep = element('div', '', morePanel); moreSep.className = 'kg-more-sep'; moreSep.hidden = true;
       const copyMdBtn = button('kg-copy-md', '复制 Markdown', morePanel, async () => {
         closeMore();
         const fullMd = kgLastResult?.tree ? buildKnowledgeMarkdown(kgLastResult.tree, { includeExtras: true }) : kgLastResult?.markdown;
@@ -15334,7 +15247,7 @@ function createPanel(win, controller, version, knowledge = null) {
           await win.navigator.clipboard.writeText(fullMd);
           showToast({ message: '已复制 Markdown 讲义', duration: 2400, scope: 'modal' });
         } else {
-          showToast({ message: '请切至 Markdown 标签手动复制', duration: 3000, scope: 'modal' });
+          showToast({ message: '当前环境不支持自动复制，请使用「导出 .md 文件」', duration: 3000, scope: 'modal' });
         }
       }, false);
       const dlMdBtn = button('kg-download-md', '导出 .md 文件', morePanel, () => {
@@ -15364,22 +15277,19 @@ function createPanel(win, controller, version, knowledge = null) {
       const workspace = element('div', '', dialog); workspace.className = 'kg-workspace'; workspace.dataset.tab = kgActiveTab;
       const kgBody = element('div', '', workspace); kgBody.className = 'kg-body';
       const quickPane = element('div', '', kgBody); quickPane.className = 'kg-scroll'; quickPane.dataset.kgPane = 'quick';
-      const detailPane = element('div', '', kgBody); detailPane.className = 'kg-scroll'; detailPane.dataset.kgPane = 'detail'; detailPane.hidden = true;
       const quizPane = element('div', '', kgBody); quizPane.className = 'kg-scroll'; quizPane.dataset.kgPane = 'quiz'; quizPane.hidden = true;
       const mapPane = element('div', '', kgBody); mapPane.className = 'kg-pane'; mapPane.dataset.kgPane = 'map'; mapPane.hidden = true;
       const svgWrap = element('div', '', mapPane); svgWrap.className = 'kg-svg-wrap';
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.dataset.kgSvg = ''; svgWrap.append(svg);
-      const engineFoot = element('div', '滚轮缩放，拖拽画布，点击节点折叠或点击时间跳播', mapPane); engineFoot.className = 'kg-engine-foot'; engineFoot.dataset.kgEngine = '';
-      const mdPane = element('div', '', kgBody); mdPane.className = 'kg-md-pane'; mdPane.dataset.kgPane = 'md'; mdPane.hidden = true;
-      const mdPre = element('pre', '', mdPane); mdPre.dataset.kgMd = '';
+      const engineFoot = element('div', '滚轮缩放，拖拽画布，点击节点折叠或点击时间跳转播放', mapPane); engineFoot.className = 'kg-engine-foot'; engineFoot.dataset.kgEngine = '';
 
       const marginCol = element('aside', '', workspace); marginCol.className = 'kg-margin-col'; marginCol.dataset.kgMargin = '';
       const marginEvidence = element('div', '', marginCol); marginEvidence.className = 'kg-margin-evidence';
       const marginHead = element('div', '', marginEvidence); marginHead.className = 'kg-margin-label-row';
       element('strong', '原字幕边注', marginHead);
       element('span', '点击左侧角标对照原话', marginHead);
-      const evidenceEmpty = element('div', '点击左侧任意要点或时间角标，在此对照原字幕前后文并一键跳播开声。', marginEvidence); evidenceEmpty.className = 'kg-margin-empty';
-      const evidenceSlot = element('div', '', marginEvidence); evidenceSlot.dataset.kgMarginEvidence = '';
+      const evidenceEmpty = element('div', '点击左侧任意要点或时间角标，在此对照原字幕并一键跳转播放。', marginEvidence); evidenceEmpty.className = 'kg-margin-empty';
+      const evidenceSlot = element('div', '', marginEvidence); evidenceSlot.className = 'kg-margin-evidence-host'; evidenceSlot.dataset.kgMarginEvidence = ''; evidenceSlot.hidden = true;
 
       // Section-level AI Q&A integrated into lower half of right margin
       const qaDock = element('div', '', marginCol); qaDock.className = 'kg-qa-dock'; qaDock.dataset.kgQaDock = '';
@@ -15470,7 +15380,7 @@ function createPanel(win, controller, version, knowledge = null) {
       };
       win.addEventListener('keydown', kgEscHandler);
 
-      kgModal = { backdrop, dialog, workspace, kgTitle, kgBadge, kgScopeBadge, kgCacheBadge, zeroBtn, secAiBtn, quizAiBtn, regenBtn, abortBtn, mapControls, secPickerWrap, secPicker, metaFold, metaSummary, estimateBar, progressTrack, progressFill, banner, subDiagWrap, subDiagPre, tabButtons, fitBtn, quickPane, detailPane, quizPane, mapPane, svg, engineFoot, mdPane, mdPre, marginEvidence, evidenceEmpty, evidenceSlot, qaDock, qaTitle, qaSessionSelect, qaNewSessionBtn, qaToggleBtn, qaClearBtn, qaNoSub, qaNoAi, qaThread, qaInput, qaSendBtn };
+      kgModal = { backdrop, dialog, workspace, kgTitle, kgBadge, kgScopeBadge, kgCacheBadge, zeroBtn, moreSep, secAiBtn, abortBtn, mapControls, secPickerWrap, secPicker, metaFold, metaSummary, estimateBar, progressTrack, progressFill, banner, subDiagWrap, subDiagPre, tabButtons, quickPane, quizPane, mapPane, svg, engineFoot, marginCol, marginEvidence, evidenceEmpty, evidenceSlot, qaDock, qaTitle, qaSessionSelect, qaNewSessionBtn, qaToggleBtn, qaClearBtn, qaNoSub, qaNoAi, qaThread, qaInput, qaSendBtn };
     } else {
       kgModalSessionId += 1;
       kg.abort();
@@ -15482,15 +15392,20 @@ function createPanel(win, controller, version, knowledge = null) {
       dismissToastsByScope('modal');
       destroyKgMap();
       kgRunning = false;
+      kgAiReady = false;
       kgQaBusy = false;
       kgQuizBusy = false;
       kgPendingQuestion = null;
+      kgModal.secAiBtn.textContent = '解读当前视频';
+      kgModal.secAiBtn.className = 'primary';
+      kgModal.zeroBtn.hidden = true;
+      kgModal.moreSep.hidden = true;
       syncKgAbortControls();
     }
     kgViewingCourseId = courseId ? String(courseId) : (getLiveCourseId() || null);
     kgFocusSectionId = targetSectionId || null;
     kgActiveChatSessionId = null;
-    kgActiveTab = initialTab || 'quick';
+    kgActiveTab = ['quick', 'quiz', 'map'].includes(initialTab) ? initialTab : 'quick';
     await runKnowledge({ courseId: kgViewingCourseId, scope: 'section', sectionId: targetSectionId, useAi: false, preferCacheOnOpen: true });
   };
   const setKgBanner = (text, tone = 'warn') => {
@@ -15500,21 +15415,21 @@ function createPanel(win, controller, version, knowledge = null) {
     kgModal.banner.hidden = !text;
   };
   const switchKgTab = id => {
-    kgActiveTab = id;
+    const safeId = ['quick', 'quiz', 'map'].includes(id) ? id : 'quick';
+    const prevTab = kgActiveTab;
+    kgActiveTab = safeId;
     if (!kgModal) return;
-    kgModal.workspace.dataset.tab = id;
-    for (const [k, btn] of Object.entries(kgModal.tabButtons)) btn.setAttribute('aria-selected', String(k === id));
-    kgModal.quickPane.hidden = id !== 'quick';
-    kgModal.detailPane.hidden = id !== 'detail';
-    kgModal.quizPane.hidden = id !== 'quiz';
-    kgModal.mapPane.hidden = id !== 'map';
-    kgModal.mdPane.hidden = id !== 'md';
-    kgModal.fitBtn.hidden = id !== 'map';
-    kgModal.mapControls.hidden = id !== 'map';
-    kgModal.secAiBtn.hidden = id === 'map';
-    kgModal.secPickerWrap.hidden = id === 'map' || getAllCourseSections().length === 0;
-    if (id === 'quiz') renderQuizPane();
-    if (id === 'map') void ensureKgMapRendered();
+    kgModal.workspace.dataset.tab = safeId;
+    for (const [k, btn] of Object.entries(kgModal.tabButtons)) btn.setAttribute('aria-selected', String(k === safeId));
+    kgModal.quickPane.hidden = safeId !== 'quick';
+    kgModal.quizPane.hidden = safeId !== 'quiz';
+    kgModal.mapPane.hidden = safeId !== 'map';
+    kgModal.mapControls.hidden = safeId !== 'map';
+    kgModal.secAiBtn.hidden = safeId !== 'quick';
+    kgModal.secPickerWrap.hidden = safeId === 'map' || getAllCourseSections().length <= 1;
+    if (prevTab !== safeId && (safeId === 'quiz' || prevTab === 'quiz')) resetMarginEvidence();
+    if (safeId === 'quiz') renderQuizPane();
+    if (safeId === 'map') void ensureKgMapRendered();
   };
   const handleKgSeek = targetSeek => {
     const res = kg.seek({ ...(targetSeek || {}), expectedCourseId: kgViewingCourseId || getCurrentCourseId() });
@@ -15525,8 +15440,6 @@ function createPanel(win, controller, version, knowledge = null) {
     if (!kgModal) return;
     kgModal.zeroBtn.disabled = active;
     kgModal.secAiBtn.disabled = active;
-    kgModal.quizAiBtn.disabled = active;
-    kgModal.regenBtn.disabled = active;
     syncKgAbortControls();
     if (!active) {
       stopKgProgress();
@@ -15546,7 +15459,7 @@ function createPanel(win, controller, version, knowledge = null) {
     const reqSeq = ++kgAnalyzeSeq;
     if (courseId) kgViewingCourseId = String(courseId);
     setKgBusy(true);
-    const startBanner = useAi ? (forceRefresh ? '正在重新解读当前视频…' : '正在读取字幕并解读当前视频…') : '正在读取当前视频字幕并加载速览…';
+    const startBanner = useAi ? (forceRefresh ? '正在重新解读当前视频…' : '正在读取字幕并解读当前视频…') : '正在读取当前视频字幕并加载讲义…';
     setKgBanner(startBanner, 'info');
     startKgProgress(startBanner);
     if (!kgModal.quickPane.children.length) {
@@ -15581,6 +15494,8 @@ function createPanel(win, controller, version, knowledge = null) {
       if (result?.aborted) {
         if (!kgLastResult) {
           kgModal.quickPane.replaceChildren();
+          kgModal.zeroBtn.hidden = false;
+          kgModal.moreSep.hidden = false;
           setKgBanner('已停止加载，可关闭重开或在「更多」中点击「切换本地摘要」重新加载。', 'info');
         } else {
           setKgBanner('已停止本次 AI 分析。', 'info');
@@ -15589,7 +15504,6 @@ function createPanel(win, controller, version, knowledge = null) {
       }
       kgLastResult = result;
       if (result.courseData?.courseId) kgViewingCourseId = String(result.courseData.courseId);
-      kgLastUsedAi = Boolean(result.usedAi);
       if (sectionId) kgFocusSectionId = String(sectionId);
       else if (!kgFocusSectionId && result.tree?.activeSectionId) kgFocusSectionId = String(result.tree.activeSectionId);
 
@@ -15608,13 +15522,20 @@ function createPanel(win, controller, version, knowledge = null) {
         kgModal.kgBadge.textContent = '本地摘要（未使用 AI）';
         kgModal.kgBadge.dataset.tone = 'local';
       }
-      const scopeText = result.tree?.scopeLabel || '';
-      kgModal.kgScopeBadge.textContent = result.isArchivedView ? '历史归档' : scopeText;
-      kgModal.kgScopeBadge.hidden = !result.isArchivedView && !scopeText;
+      const showMultiScope = (result.tree?.sections?.length || 0) > 1;
+      const scopeText = result.isArchivedView
+        ? '历史归档'
+        : (showMultiScope ? (result.tree?.scopeLabel || '') : '');
+      kgModal.kgScopeBadge.textContent = scopeText;
+      kgModal.kgScopeBadge.hidden = !scopeText;
       const cacheClock = result.fromCache ? formatCacheClock(result.cachedAt) : '';
       kgModal.kgCacheBadge.hidden = !result.fromCache;
       kgModal.kgCacheBadge.textContent = result.fromCache ? `本地缓存${cacheClock ? ` · ${cacheClock}` : ''}` : '';
-      kgModal.regenBtn.hidden = !(result.fromCache || result.usedAi);
+      kgAiReady = Boolean(result.usedAi && !result.fallback && !isViewNoSubtitle);
+      kgModal.secAiBtn.textContent = kgAiReady ? '重新解读' : '解读当前视频';
+      kgModal.secAiBtn.className = kgAiReady ? 'ghost' : 'primary';
+      kgModal.zeroBtn.hidden = !result.usedAi;
+      kgModal.moreSep.hidden = !result.usedAi;
 
       kgModal.estimateBar.replaceChildren();
       if (result.estimates?.section) element('div', `当前视频预估：${result.estimates.section.summaryText}`, kgModal.estimateBar);
@@ -15641,7 +15562,6 @@ function createPanel(win, controller, version, knowledge = null) {
 
       syncSectionPicker();
       syncSubtitleDiagnosticsView();
-      kgModal.mdPre.textContent = result.tree ? buildKnowledgeMarkdown(result.tree, { includeExtras: true }) : (result.markdown || '');
       const renderMeta = {
         usedAi: Boolean(result.usedAi),
         fallback: Boolean(result.fallback),
@@ -15649,29 +15569,30 @@ function createPanel(win, controller, version, knowledge = null) {
         failedSections: result.failedSections || result.tree?.failedSections || [],
       };
       resetMarginEvidence();
-      renderKnowledgeQuick(kgModal.quickPane, result.tree, handleKgSeek, switchKgTab, renderMeta);
-      renderKnowledgeDetail(kgModal.detailPane, result.tree, handleKgSeek, renderMeta);
+      renderKnowledgeQuick(kgModal.quickPane, result.tree, handleKgSeek, renderMeta);
       renderQuizPane();
       renderQaDock();
       switchKgTab(kgActiveTab);
       // Auto-preview first verified citation in right margin for immediate editorial reading flow (never seeks)
-      const firstVerifiedBtn = kgModal.quickPane.querySelector('.kg-kp-item [data-cite-status="verified"]');
-      if (firstVerifiedBtn) {
-        const hostLi = firstVerifiedBtn.closest('.kg-kp-item');
-        const firstKp = (result.tree?.courseKeyPoints || []).find(kp => kp?.citation?.verified)
-          || (result.tree?.sections || []).flatMap(s => s.keyPoints || []).find(kp => kp && (kp.citation?.verified || kp.segId || Number.isFinite(kp.seconds)));
-        const previewSecId = firstKp?.sectionId || result.tree?.activeSectionId || result.tree?.sections?.[0]?.sectionId || 'current';
-        const previewCite = firstKp ? resolveCitationForItem(firstKp, previewSecId) : null;
-        if (hostLi && previewCite?.verified) {
-          toggleInlineEvidence({
-            hostEl: hostLi,
-            triggerBtn: firstVerifiedBtn,
-            citation: previewCite,
-            sectionId: previewCite.sectionId || previewSecId,
-            segIdx: getSectionSegmentIndex(previewCite.sectionId || previewSecId),
-            onSeek: handleKgSeek,
-            autoPreview: true,
-          });
+      if (kgActiveTab === 'quick') {
+        const firstVerifiedBtn = kgModal.quickPane.querySelector('.kg-kp-item [data-cite-status="verified"]');
+        if (firstVerifiedBtn) {
+          const hostLi = firstVerifiedBtn.closest('.kg-kp-item');
+          const firstKp = (result.tree?.courseKeyPoints || []).find(kp => kp?.citation?.verified)
+            || (result.tree?.sections || []).flatMap(s => s.keyPoints || []).find(kp => kp && (kp.citation?.verified || kp.segId || Number.isFinite(kp.seconds)));
+          const previewSecId = firstKp?.sectionId || result.tree?.activeSectionId || result.tree?.sections?.[0]?.sectionId || 'current';
+          const previewCite = firstKp ? resolveCitationForItem(firstKp, previewSecId) : null;
+          if (hostLi && previewCite?.verified) {
+            toggleInlineEvidence({
+              hostEl: hostLi,
+              triggerBtn: firstVerifiedBtn,
+              citation: previewCite,
+              sectionId: previewCite.sectionId || previewSecId,
+              segIdx: getSectionSegmentIndex(previewCite.sectionId || previewSecId),
+              onSeek: handleKgSeek,
+              autoPreview: true,
+            });
+          }
         }
       }
       setKgBusy(false);

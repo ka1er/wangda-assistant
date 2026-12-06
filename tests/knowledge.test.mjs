@@ -569,9 +569,13 @@ test('面板设置区展示本地 Key 告知文案与一键清空，导览弹窗
     assert.ok(modal);
     assert.match(modal.querySelector('[data-kg-mode]').textContent, /本地摘要/u);
     assert.equal(modal.querySelector('[data-kg-pane="quick"]').hidden, false);
-    assert.equal(modal.querySelector('[data-kg-pane="detail"]').hidden, true);
-    assert.equal(modal.querySelector('[data-kg-pane="quick"] [data-kg-timeline]'), null);
-    assert.ok(modal.querySelector('[data-kg-pane="detail"] [data-kg-timeline]'));
+    assert.equal(modal.querySelector('[data-kg-pane="detail"]'), null, '已移除冗余的细读标签页');
+    assert.equal(modal.querySelector('[data-kg-pane="md"]'), null, '已移除冗余的 Markdown 标签页');
+    assert.equal(modal.querySelector('[data-kg-timeline]'), null, '讲义页不应堆叠全量原始时间轴');
+    assert.equal(modal.querySelector('[data-kg-section-picker]').parentElement.hidden, true, '实时单视频课程应隐藏切换下拉框');
+    assert.equal(modal.querySelector('[data-kg-scope]').hidden, true, '实时单视频课程应隐藏冗余的「当前课节（xxx）」徽章');
+    assert.deepEqual([...modal.querySelectorAll('.kg-tabs button')].map(b => b.textContent), ['讲义', '自测', '导图']);
+    assert.equal(modal.querySelector('[data-kg-meta-summary]').textContent, '用量 ⓘ', '正常抓到字幕时顶栏只显示用量，不误报诊断');
     assert.match(modal.querySelector('[data-kg-estimate]').textContent, /当前视频预估/u);
     assert.doesNotMatch(modal.querySelector('[data-kg-estimate]').textContent, /整门课程预估/u);
     assert.ok(modal.querySelector('svg[data-kg-svg] .wd-fallback-node'));
@@ -720,7 +724,7 @@ test('宽松 JSON 解析容忍围栏、前后缀文字、尾随逗号及字段�
   assert.equal(minimal.glossary.length, 0);
 });
 
-test('速览/细读双档交互、三级默认折叠、自测答案隐藏切换、localStorage 秒开缓存与重新生成', async () => {
+test('讲义三标签收敛、大纲一键全部展开/收起、localStorage 秒开缓存与顶部「重新解读」', async () => {
   const dom = new JSDOM(`
     <div class="course-side-title-row"><span class="text-overflow" title="AI安全实战">AI安全实战</span></div>
     <div class="chapter-list chapter-all"><ul><li>
@@ -803,15 +807,23 @@ test('速览/细读双档交互、三级默认折叠、自测答案隐藏切换�
     assert.equal(aiRequests, 1);
     assert.match(modal.querySelector('[data-kg-section-summary]').textContent, /第1次生成/u);
     assert.equal(modal.querySelectorAll('[data-kg-keypoints] li').length, 3);
-    // 3rd level outline collapsed by default!
+    // 3rd level outline collapsed by default + one-click toggle all expand/collapse!
     const folds = [...modal.querySelectorAll('[data-kg-outline] details.kg-topic-fold')];
     assert.equal(folds.length, 2);
     assert.ok(folds.every(d => d.open === false));
-    // Quiz answer hidden by default, revealed on click!
-    const ans = modal.querySelector('[data-kg-quiz-answer]');
-    assert.equal(ans.hidden, true);
-    modal.querySelector('[data-action="kg-quiz-toggle-1-0"]').click();
-    assert.equal(ans.hidden, false);
+    const toggleAllBtn = modal.querySelector('[data-action="kg-outline-toggle-all"]');
+    assert.equal(toggleAllBtn.textContent, '全部展开');
+    toggleAllBtn.click();
+    assert.ok(folds.every(d => d.open === true), '点击全部展开应展开所有知识大纲分组');
+    assert.equal(toggleAllBtn.textContent, '全部收起');
+    toggleAllBtn.click();
+    assert.ok(folds.every(d => d.open === false), '再次点击应全部收起');
+    assert.equal(toggleAllBtn.textContent, '全部展开');
+    // Legacy inline quiz block removed from 讲义 pane (dedicated 自测 tab owns quizzes)
+    assert.equal(modal.querySelector('[data-kg-quiz]'), null);
+    // Top AI button degrades from primary "解读当前视频" to secondary "重新解读" once AI is ready
+    assert.equal(modal.querySelector('[data-action="kg-ai-section"]').textContent, '重新解读');
+    assert.equal(modal.querySelector('[data-action="kg-ai-section"]').className, 'ghost');
     // Glossary rendered
     assert.match(modal.querySelector('[data-kg-glossary]').textContent, /JSA/u);
     // Cache stored in localStorage
@@ -826,15 +838,17 @@ test('速览/细读双档交互、三级默认折叠、自测答案隐藏切换�
     assert.equal(aiRequests, 1, '二次打开应命中 localStorage 缓存，不重复烧 token');
     assert.equal(modal.querySelector('[data-kg-cache]').hidden, false);
     assert.match(modal.querySelector('[data-kg-section-summary]').textContent, /第1次生成/u);
+    assert.equal(modal.querySelector('[data-action="kg-ai-section"]').textContent, '重新解读');
 
-    // 4. Switch to Detail view -> full timeline visible
-    modal.querySelector('[data-action="kg-tab-detail"]').click();
-    assert.equal(modal.querySelector('[data-kg-pane="quick"]').hidden, true);
-    assert.equal(modal.querySelector('[data-kg-pane="detail"]').hidden, false);
-    assert.ok(modal.querySelector('[data-kg-pane="detail"] [data-kg-timeline]'));
+    // 4. Redundant detail/md tabs & duplicate More-menu entries are absent
+    assert.equal(modal.querySelector('[data-action="kg-tab-detail"]'), null);
+    assert.equal(modal.querySelector('[data-action="kg-tab-md"]'), null);
+    assert.equal(modal.querySelector('[data-action="kg-regenerate"]'), null);
+    assert.equal(modal.querySelector('[data-action="kg-ai-quiz"]'), null);
+    assert.equal(modal.querySelector('[data-action="kg-fit"]'), null);
 
-    // 5. Click Regenerate -> bypasses cache and runs fresh AI request
-    modal.querySelector('[data-action="kg-regenerate"]').click();
+    // 5. Click top "重新解读" -> bypasses cache and runs fresh AI request
+    modal.querySelector('[data-action="kg-ai-section"]').click();
     for (let i = 0; i < 60; i += 1) await Promise.resolve();
     assert.equal(aiRequests, 2);
     assert.match(modal.querySelector('[data-kg-section-summary]').textContent, /第2次生成/u);
@@ -1090,7 +1104,8 @@ test('每课节旁嵌入「AI 导览」按钮：仅对有字幕且学习中/已�
     const modal = root.querySelector('[data-knowledge-modal]');
     assert.ok(modal, '应直接打开导览弹窗');
     assert.equal(modal.querySelector('[data-kg-section-picker]').value, 'sec-2');
-    assert.match(modal.querySelector('[data-kg-scope]').textContent, /第2节 合规台账/u);
+    assert.equal(modal.querySelector('[data-kg-section-picker]').parentElement.hidden, false, '多视频课程应展示切换下拉框');
+    assert.equal(modal.querySelector('[data-kg-scope]').hidden, true, '实时单视频视角不再重复显示「当前课节（xxx）」徽章');
     assert.match(modal.querySelector('[data-kg-qa-title]').textContent, /第2节 合规台账/u);
     // Without API Key, Q&A dock shows explicit "需先配置 AI" warning
     assert.equal(modal.querySelector('[data-kg-qa-noai]').hidden, false);
@@ -1185,7 +1200,7 @@ test('无字幕容错场景 1（字幕缺失）：不崩溃不卡加载，完整
     // Dependent buttons & Q&A input disabled / greyed out
     assert.equal(modal.querySelector('[data-action="kg-ai-section"]').disabled, true);
     assert.equal(modal.querySelector('[data-action="kg-ai-course"]'), null, '纯单视频模式下不应出现全课解读按钮');
-    assert.equal(modal.querySelector('[data-action="kg-ai-quiz"]').disabled, true);
+    assert.equal(modal.querySelector('[data-action="kg-ai-quiz"]'), null, '更多菜单不应重复出现生成自测题入口');
     assert.equal(modal.querySelector('[data-kg-qa-input]').disabled, true);
     assert.equal(modal.querySelector('[data-action="kg-qa-send"]').disabled, true);
     assert.equal(modal.querySelector('[data-kg-qa-nosub]').hidden, false);
@@ -1575,9 +1590,11 @@ test('部分课节有字幕、部分无字幕：目录打「无字幕」角标�
     for (let i = 0; i < 60; i += 1) await Promise.resolve();
     assert.equal(modal.querySelector('[data-kg-mode]').textContent, '本课无字幕');
     assert.equal(modal.querySelector('[data-action="kg-ai-section"]').disabled, true);
-    assert.equal(modal.querySelector('[data-action="kg-ai-quiz"]').disabled, true);
     assert.equal(modal.querySelector('[data-kg-qa-input]').disabled, true);
     assert.equal(modal.querySelector('[data-action="kg-qa-send"]').disabled, true);
+    modal.querySelector('[data-action="kg-tab-quiz"]').click();
+    assert.equal(modal.querySelector('[data-action="kg-quiz-generate"]').disabled, true);
+    modal.querySelector('[data-action="kg-tab-quick"]').click();
 
     modal.querySelector('[data-kg-section-picker]').value = 'sec-404';
     modal.querySelector('[data-kg-section-picker]').dispatchEvent(new win.Event('change', { bubbles: true }));
@@ -2191,7 +2208,8 @@ test('混合课程回退采集与批量 AI 导学：首节无字幕不误禁整�
     for (let i = 0; i < 100; i += 1) await Promise.resolve();
     assert.equal(modal.querySelector('[data-kg-mode]').textContent, 'AI 生成');
     assert.equal(modal.querySelector('[data-kg-source-callout]'), null, '纯 AI 生成态不应展示本地摘要提示条');
-    assert.match(modal.querySelector('[data-kg-md]').textContent, /服务网格实施零信任双向认证 \[00:10\]\(#wd-seek-sec-2-vtt-10\)/u, '路径 1 有字幕视频必须进入讲义并带时间跳播');
+    assert.match(modal.querySelector('[data-kg-pane="quick"]').textContent, /服务网格实施零信任双向认证/u, '路径 1 有字幕视频必须进入讲义');
+    assert.ok(modal.querySelector('[data-kg-pane="quick"] [data-seek-seconds="10"]'), '路径 1 有字幕视频必须带时间定位角标');
 
     modal.querySelector('[data-kg-section-picker]').value = 'sec-4-api';
     modal.querySelector('[data-kg-section-picker]').dispatchEvent(new win.Event('change', { bubbles: true }));
@@ -2200,7 +2218,8 @@ test('混合课程回退采集与批量 AI 导学：首节无字幕不误禁整�
     modal.querySelector('[data-action="kg-ai-section"]').click();
     for (let i = 0; i < 100; i += 1) await Promise.resolve();
     assert.equal(modal.querySelector('[data-kg-mode]').textContent, 'AI 生成');
-    assert.match(modal.querySelector('[data-kg-md]').textContent, /灰度回滚阈值与全链路告警联动 \[01:05\]\(#wd-seek-sec-4-api-65\)/u, '路径 3a 回退有字幕视频必须进入讲义并带时间跳播');
+    assert.match(modal.querySelector('[data-kg-pane="quick"]').textContent, /灰度回滚阈值与全链路告警联动/u, '路径 3a 回退有字幕视频必须进入讲义');
+    assert.ok(modal.querySelector('[data-kg-pane="quick"] [data-seek-seconds="65"]'), '路径 3a 回退有字幕视频必须带时间定位角标');
     assert.equal(llmPrompts.some(p => p.includes('无字幕开场')), false, '不得为无字幕视频 1 发起 LLM 请求');
     assert.equal(llmPrompts.some(p => p.includes('失效404录屏')), false, '不得为 404 无字幕视频 3 发起 LLM 请求');
     assert.ok(llmPrompts.some(p => p.includes('直链字幕核心原理')), '路径 1 有字幕视频必须进入 AI 分析');
@@ -2720,7 +2739,7 @@ test('来源明确区分与回退提示：无 Key 本地摘要 / 已配 Key 本�
     assert.equal(calloutA.dataset.sourceState, 'local-no-key');
     assert.match(calloutA.querySelector('[data-kg-source-callout-title]').textContent, /当前为本地摘要（未使用 AI），开启\/修复 AI 解读可获得完整讲解/u);
     assert.ok(calloutA.querySelector('[data-action="kg-callout-settings"]'), '必须提供直达 AI 设置的按钮');
-    assert.ok(modal.querySelector('[data-kg-pane="detail"] [data-kg-source-callout]'), '细读区同样展示本地摘要提示');
+    assert.equal(modal.querySelector('[data-kg-pane="detail"]'), null, '已移除冗余的细读区');
     const quickBadgesA = [...modal.querySelectorAll('[data-kg-pane="quick"] [data-kg-source-badge]')].map(b => b.textContent);
     assert.ok(quickBadgesA.length >= 1 && quickBadgesA.every(t => t === '本地摘要'), `所有卡片应清晰标注本地摘要，实际: ${quickBadgesA}`);
 
@@ -2776,7 +2795,6 @@ test('来源明确区分与回退提示：无 Key 本地摘要 / 已配 Key 本�
     for (let i = 0; i < 100; i += 1) await Promise.resolve();
     assert.equal(modal.querySelector('[data-kg-mode]').textContent, 'AI 生成');
     assert.equal(modal.querySelector('[data-kg-pane="quick"] [data-kg-source-callout]'), null, 'AI 生成成功态不应显示本地摘要回退提示');
-    assert.equal(modal.querySelector('[data-kg-pane="detail"] [data-kg-source-callout]'), null);
     const badgesE = [...modal.querySelectorAll('[data-kg-pane="quick"] [data-kg-source-badge]')].map(b => b.textContent);
     assert.ok(badgesE.length >= 1 && badgesE.every(t => t === 'AI 生成'), `AI 成功态卡片应标注 AI 生成，实际: ${badgesE}`);
 
@@ -2901,7 +2919,7 @@ test('课程级 AI 导览归档：本地留底不降级已有 AI 精读、静默
     assert.match(replay.tree.overview, /AI 精读总览/u);
 
     // Seeking an archived non-current course refuses safely without hijacking active player
-    const seekBlocked = kg.seek({ sectionId: 'sec-hist', seconds: 10, unmute: true, expectedCourseId: 'c-hist' });
+    const seekBlocked = kg.seek({ sectionId: 'sec-hist', seconds: 10, play: true, expectedCourseId: 'c-hist' });
     assert.equal(seekBlocked.ok, false);
     assert.equal(seekBlocked.crossCourse, true);
 
