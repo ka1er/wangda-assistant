@@ -7670,7 +7670,7 @@ function buildAiAuthHeaders(settings = {}, protocol = 'openai', { includeContent
   return headers;
 }
 
-function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature = 0.2, maxTokens = null, useMaxCompletionTokens = false, stream = false }) {
+function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature = 0.2, maxTokens = null, useMaxCompletionTokens = false, stream = false, reasoningEffort = null }) {
   const list = Array.isArray(messages) ? messages : [];
   if (protocol === 'anthropic') {
     const systemParts = [];
@@ -7718,6 +7718,10 @@ function wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature =
   if (Number.isInteger(maxTokens) && maxTokens > 0) {
     if (useMaxCompletionTokens) payload.max_completion_tokens = maxTokens;
     else payload.max_tokens = maxTokens;
+  }
+  if (reasoningEffort) {
+    payload.reasoning_effort = reasoningEffort;
+    if (reasoningEffort === 'none') payload.enable_thinking = false;
   }
   if (stream) payload.stream = true;
   return payload;
@@ -7900,6 +7904,8 @@ function wdKaiParseChatResponseText(rawText, protocol = 'openai', { allowEmptyTe
   throw err;
 }
 
+const wdKaiNoReasoningEffortCache = new Set();
+
 async function invokeAiChat({
   settings,
   messages,
@@ -7913,6 +7919,7 @@ async function invokeAiChat({
   action = 'chat',
   stream = undefined,
   onStreamProgress = null,
+  reasoningEffort = 'none',
 } = {}) {
   const protocol = resolveAiProtocol(settings);
   const model = String(settings?.model || '').trim();
@@ -7922,21 +7929,39 @@ async function invokeAiChat({
   const shouldStream = typeof stream === 'boolean'
     ? stream
     : (action === 'chat' && (protocol === 'openai' || protocol === 'anthropic'));
-  const payload = JSON.stringify(wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature, maxTokens, stream: shouldStream }));
-  const res = await sendAiHttpRequest({
+  const cacheKey = `${endpoint}::${model}`;
+  const requestedEffort = (protocol === 'openai' && action === 'chat' && reasoningEffort && !wdKaiNoReasoningEffortCache.has(cacheKey))
+    ? String(reasoningEffort)
+    : null;
+  const sendOnce = effort => sendAiHttpRequest({
     transport: settings?.transport || 'auto',
     gmRequest,
     fetchFn,
     url: endpoint,
     method: 'POST',
     headers,
-    body: payload,
+    body: JSON.stringify(wdKaiBuildChatRequestPayload(protocol, { model, messages, temperature, maxTokens, stream: shouldStream, reasoningEffort: effort })),
     timeoutMs,
     signal,
     expectSse: shouldStream,
     protocol,
     onStreamProgress,
   });
+  let res = await sendOnce(requestedEffort);
+  if (res.status === 400 && requestedEffort) {
+    const preClassified = classifyAiHttpError({
+      status: res.status,
+      bodyText: res.text,
+      action,
+      protocol,
+      apiKey: settings?.apiKey || '',
+      model,
+    });
+    if (preClassified.category !== 'invalid_key' && preClassified.category !== 'model_not_found') {
+      wdKaiNoReasoningEffortCache.add(cacheKey);
+      res = await sendOnce(null);
+    }
+  }
   if (res.status < 200 || res.status >= 300) {
     const classified = classifyAiHttpError({
       status: res.status,

@@ -1625,3 +1625,61 @@ test('单视频归档合并与跨课回溯边界：未探测节不洗白、单�
     dom.window.close();
   }
 });
+
+test('OpenAI 协议长对话默认关闭深度思考，遇到 400 不支持扩展字段时自动剥离并记忆降级', async () => {
+  const sentBodies = [];
+  const settings = {
+    provider: 'custom',
+    baseUrl: 'https://strict-no-think.example.com/v1',
+    model: 'strict-model-v1',
+    apiKey: 'sk-test-no-think',
+    transport: 'fetch',
+  };
+  const fetchFn = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    sentBodies.push(body);
+    if ('reasoning_effort' in body || 'enable_thinking' in body) {
+      return { status: 400, text: async () => '{"error":{"message":"Unknown parameter: enable_thinking"}}' };
+    }
+    return {
+      status: 200,
+      text: async () => 'data: {"choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n\ndata: [DONE]\n',
+    };
+  };
+
+  const r1 = await invokeAiChat({ settings, messages: [{ role: 'user', content: 'hi' }], fetchFn });
+  assert.deepEqual(parseStrictJsonContent(r1.content), { ok: true });
+  assert.equal(sentBodies.length, 2, '首次遇到 400 应自动去掉思考字段重发');
+  assert.equal(sentBodies[0].reasoning_effort, 'none');
+  assert.equal(sentBodies[0].enable_thinking, false);
+  assert.equal('reasoning_effort' in sentBodies[1], false);
+  assert.equal('enable_thinking' in sentBodies[1], false);
+
+  const r2 = await invokeAiChat({ settings, messages: [{ role: 'user', content: 'hi2' }], fetchFn });
+  assert.deepEqual(parseStrictJsonContent(r2.content), { ok: true });
+  assert.equal(sentBodies.length, 3, '同端点同模型已记忆降级，第二次请求不再多发一次 400');
+  assert.equal('reasoning_effort' in sentBodies[2], false);
+  assert.equal('enable_thinking' in sentBodies[2], false);
+
+  // Anthropic 协议不注入 OpenAI 思考字段
+  let anthropicPayload = null;
+  await invokeAiChat({
+    settings: {
+      provider: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      model: 'claude-sonnet-4-20250514',
+      apiKey: 'sk-ant-clean',
+      transport: 'fetch',
+    },
+    messages: [{ role: 'user', content: 'hi' }],
+    fetchFn: async (_url, init) => {
+      anthropicPayload = JSON.parse(init.body);
+      return {
+        status: 200,
+        text: async () => 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}\n\nevent: message_stop\ndata: {}\n',
+      };
+    },
+  });
+  assert.equal('reasoning_effort' in anthropicPayload, false);
+  assert.equal('enable_thinking' in anthropicPayload, false);
+});
