@@ -2848,7 +2848,7 @@ function saveCourseGuideArchive(win, courseId, archive, options = {}) {
     markdown: typeof archive.markdown === 'string' ? archive.markdown : (existing?.markdown || ''),
     courseData: compactData,
     estimates: archive.estimates || existing?.estimates || null,
-    provider: archive.provider || existing?.provider || '',
+    baseUrl: archive.baseUrl || existing?.baseUrl || '',
     model: archive.model || existing?.model || '',
     channel: archive.channel || existing?.channel || null,
     cachedAt: Number(archive.cachedAt) || now,
@@ -3217,10 +3217,11 @@ function migrateLegacyStorage(win, options = {}) {
       if (parsedConfig && typeof parsedConfig === 'object' && !Array.isArray(parsedConfig)) {
         if (gm) {
           const existing = readStoredAiConfig(win, options).config;
-          const hasExisting = existing && typeof existing.provider === 'string' && existing.updatedAt;
+          const hasExisting = Boolean(existing && existing.updatedAt && (typeof existing.baseUrl === 'string' || typeof existing.provider === 'string'));
           if (!hasExisting) {
             const wRes = writeStoredAiConfig(win, parsedConfig, options);
-            const verified = wRes.ok && Boolean(readStoredAiConfig(win, options).config?.provider || Object.keys(parsedConfig).length === 0);
+            const readBack = readStoredAiConfig(win, options).config;
+            const verified = wRes.ok && Boolean(readBack?.updatedAt || typeof readBack?.baseUrl === 'string' || readBack?.provider || Object.keys(parsedConfig).length === 0);
             if (verified) {
               anyMigrated = true;
               items.config = { status: 'migrated', count: 1, cleanedLegacy: false };
@@ -6527,16 +6528,31 @@ function verifyCitation(rawInput, indexOrCourseIndex, options = {}) {
   const timeCheck = wdKcitDetectRawTime(rawTimeCandidate);
 
   const checkTextMatch = (seg, sourceKind, verifiedSeconds) => {
-    const qNormLen = normalizeCitationCompareText(rawQuote).length;
-    const cNormLen = normalizeCitationCompareText(claimText).length;
+    const normQuote = normalizeCitationCompareText(rawQuote);
+    const normClaim = normalizeCitationCompareText(claimText);
+    const qNormLen = normQuote.length;
+    const cNormLen = normClaim.length;
     let textToCheck = '';
     let usedThreshold = quoteThreshold;
     let checkKind = 'none';
 
     if (qNormLen >= minQuoteCheckChars) {
       textToCheck = rawQuote;
-      usedThreshold = quoteThreshold;
-      checkKind = 'quote';
+      const quoteCopiesClaim = cNormLen >= minClaimCheckChars && (
+        normQuote === normClaim
+        || (
+          qNormLen >= Math.ceil(cNormLen * 0.7)
+          && Math.abs(qNormLen - cNormLen) <= Math.max(2, Math.round(cNormLen * 0.25))
+          && computeCitationLiteralOverlap(rawQuote, claimText).score >= 0.9
+        )
+      );
+      if (quoteCopiesClaim) {
+        usedThreshold = claimThreshold;
+        checkKind = 'claim';
+      } else {
+        usedThreshold = quoteThreshold;
+        checkKind = 'quote';
+      }
     } else if (cNormLen >= minClaimCheckChars) {
       textToCheck = claimText;
       usedThreshold = claimThreshold;
@@ -6547,11 +6563,26 @@ function verifyCitation(rawInput, indexOrCourseIndex, options = {}) {
     let similarity = null;
     if (checkKind !== 'none') {
       const overlap = computeCitationLiteralOverlap(textToCheck, seg.text);
-      similarity = overlap.score;
-      if (overlap.score < usedThreshold) {
+      let effectiveScore = overlap.score;
+      // Allow cross-segment boundary match only when the cited segment itself has real anchor overlap
+      // AND joining an immediate neighbor strictly improves coverage over BOTH the cited segment and the neighbor alone.
+      if (effectiveScore < usedThreshold && overlap.score >= 0.12) {
+        const pairCandidates = [];
+        if (neighbors.prev?.text) pairCandidates.push({ neighborText: neighbors.prev.text, windowText: `${neighbors.prev.text} ${seg.text}` });
+        if (neighbors.next?.text) pairCandidates.push({ neighborText: neighbors.next.text, windowText: `${seg.text} ${neighbors.next.text}` });
+        for (const { neighborText, windowText } of pairCandidates) {
+          const neighborOverlap = computeCitationLiteralOverlap(textToCheck, neighborText);
+          const joined = computeCitationLiteralOverlap(textToCheck, windowText);
+          if (joined.score >= overlap.score + 0.08 && joined.score >= neighborOverlap.score + 0.08 && joined.score > effectiveScore) {
+            effectiveScore = joined.score;
+          }
+        }
+      }
+      similarity = effectiveScore;
+      if (effectiveScore < usedThreshold) {
         return wdKcitBuildUnverified({
           reasonCode: 'text_mismatch',
-          reason: `AI 引述与原字幕 ${seg.displayId} 原文严重不符（字面重合度 ${Math.round(overlap.score * 100)}% < 阈值 ${Math.round(usedThreshold * 100)}%）`,
+          reason: `AI 引述与原字幕 ${seg.displayId} 原文严重不符（字面重合度 ${Math.round(effectiveScore * 100)}% < 阈值 ${Math.round(usedThreshold * 100)}%）`,
           rawRef: normId ? normId.raw : (timeCheck.raw || seg.displayId),
           rawQuote: textToCheck,
           rawNote,
@@ -6564,7 +6595,7 @@ function verifyCitation(rawInput, indexOrCourseIndex, options = {}) {
           excerpt: seg.text,
           prevSegment: neighbors.prev,
           nextSegment: neighbors.next,
-          similarity: overlap.score,
+          similarity: effectiveScore,
           threshold: usedThreshold,
         });
       }
@@ -6789,146 +6820,12 @@ const WD_AI_STORAGE_KEYS = {
 
 const WD_AI_PRIVACY_NOTICE = '安全说明：油猴环境下 API Key 与配置保存在扩展隔离存储 GM_setValue（宿主页面不可读取），学习资产按课分片持久保存；非油猴环境自动降级至 localStorage 并告警。仅存本地、不上传、不经过任何我们自己的服务器；仅在您主动点击分析时直连您配置的 Base URL。';
 
-const WD_AI_PROVIDERS = [
-  {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    protocol: 'openai',
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    note: '支持浏览器 CORS 且国内可直连（GM 与页面 fetch 均可）。',
-  },
-  {
-    id: 'dashscope',
-    label: '通义千问 (DashScope)',
-    protocol: 'openai',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    model: 'qwen-plus',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    note: '阿里云百炼 OpenAI 兼容模式，支持浏览器 CORS 且国内可直连。',
-  },
-  {
-    id: 'moonshot',
-    label: 'Moonshot (Kimi)',
-    protocol: 'openai',
-    baseUrl: 'https://api.moonshot.cn/v1',
-    model: 'moonshot-v1-8k',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    note: '支持浏览器 CORS 且国内可直连。',
-  },
-  {
-    id: 'siliconflow',
-    label: '硅基流动 (SiliconFlow)',
-    protocol: 'openai',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    model: 'Qwen/Qwen2.5-7B-Instruct',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    note: '支持浏览器 CORS 且国内可直连。',
-  },
-  {
-    id: 'zhipu',
-    label: '智谱 GLM',
-    protocol: 'openai',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    model: 'glm-4-flash',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'relay-needed',
-    corsBadge: '需中转 URL 或 GM 通道',
-    requiresApiKey: true,
-    note: '浏览器跨域下对话接口 /chat/completions 无 CORS 放行头，页面 fetch 会失败；请使用油猴 GM 通道或改填支持 CORS 的中转 URL。',
-  },
-  {
-    id: 'openrouter',
-    label: 'OpenRouter',
-    protocol: 'openai',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'openai/gpt-4o-mini',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    publicModelList: true,
-    note: '原生支持浏览器 CORS 且可直连（线路波动可换中转）；/models 接口公开，建议选定模型后再测连接以校验 Key。',
-  },
-  {
-    id: 'openai',
-    label: 'OpenAI',
-    protocol: 'openai',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'proxy-or-relay',
-    corsBadge: '国内需中转 URL 或代理',
-    requiresApiKey: true,
-    note: '官方支持 CORS，但国内无代理无法直连（连接重置/超时）；请开启代理或改填中转 Base URL。',
-  },
-  {
-    id: 'gemini',
-    label: 'Google Gemini',
-    protocol: 'gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
-    modelsEndpointHint: 'GET /v1beta/models',
-    corsMode: 'proxy-or-relay',
-    corsBadge: '国内需中转 URL 或代理',
-    requiresApiKey: true,
-    note: '使用 Gemini 原生端点（亦兼容 /v1beta/openai）。官方放行 CORS，但国内无代理会超时，需代理或填中转 Base URL。',
-  },
-  {
-    id: 'anthropic',
-    label: 'Anthropic (Claude)',
-    protocol: 'anthropic',
-    baseUrl: 'https://api.anthropic.com/v1',
-    model: 'claude-sonnet-4-20250514',
-    modelsEndpointHint: 'GET /v1/models',
-    corsMode: 'proxy-or-relay',
-    corsBadge: '国内需中转 URL 或代理',
-    requiresApiKey: true,
-    note: '使用 Anthropic 原生端点（带浏览器直连头）。国内无代理会被 403 拦截，请开启代理或改填中转 Base URL。',
-  },
-  {
-    id: 'ollama',
-    label: '本地 Ollama',
-    protocol: 'openai',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'qwen3:8b',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'local',
-    corsBadge: '本机回环（需开 CORS 或 GM）',
-    requiresApiKey: false,
-    note: '本机回环服务；页面 fetch 需设置 OLLAMA_ORIGINS=*，或通过油猴 GM 通道访问。',
-  },
-  {
-    id: 'custom',
-    label: 'OpenAI 兼容 / 自定义',
-    protocol: 'openai',
-    baseUrl: '',
-    model: '',
-    modelsEndpointHint: 'GET {base}/models',
-    corsMode: 'custom',
-    corsBadge: '自定义 · Base URL 必填',
-    requiresApiKey: false,
-    note: '兼容任意 OpenAI 协议中转站（One API / New API / LiteLLM 等），Base URL 必填（通常以 /v1 结尾）。',
-  },
-];
+const wdKaiValidProtocols = ['auto', 'openai', 'anthropic', 'gemini'];
 
 const wdKaiDefaultConfig = {
-  provider: 'deepseek',
-  baseUrl: 'https://api.deepseek.com/v1',
-  model: 'deepseek-chat',
+  baseUrl: '',
+  model: '',
+  protocol: 'auto',
   transport: 'auto',
 };
 
@@ -6942,35 +6839,42 @@ function wdKaiLocalStorage(win) {
   }
 }
 
-function getAiProviderPreset(providerId) {
-  return WD_AI_PROVIDERS.find(item => item.id === providerId)
-    || WD_AI_PROVIDERS.find(item => item.id === wdKaiDefaultConfig.provider)
-    || WD_AI_PROVIDERS[0];
+function wdKaiInferLegacyProtocol(provider, baseUrl = '') {
+  const legacy = String(provider || '').trim().toLowerCase();
+  const rawUrl = String(baseUrl || '').trim();
+  if (legacy === 'anthropic') {
+    return /\/chat\/completions\/?$/iu.test(rawUrl) ? '' : 'anthropic';
+  }
+  if (legacy === 'gemini') {
+    return /\/openai(?:\/|$)|\/chat\/completions\/?$/iu.test(rawUrl) ? '' : 'gemini';
+  }
+  return '';
 }
 
 function loadAiSettings(win, options = {}) {
   ensureStorageMigrated(win, options);
   const { config: parsed } = readStoredAiConfig(win, options);
-  const provider = WD_AI_PROVIDERS.some(p => p.id === parsed.provider) ? parsed.provider : wdKaiDefaultConfig.provider;
-  const preset = getAiProviderPreset(provider);
   const transport = ['auto', 'gm', 'fetch'].includes(parsed.transport) ? parsed.transport : 'auto';
-  const baseUrl = typeof parsed.baseUrl === 'string' ? parsed.baseUrl.trim() : preset.baseUrl;
-  const model = typeof parsed.model === 'string' ? parsed.model.trim() : preset.model;
+  const baseUrl = typeof parsed.baseUrl === 'string' ? parsed.baseUrl.trim() : wdKaiDefaultConfig.baseUrl;
+  const protocol = wdKaiValidProtocols.includes(parsed.protocol)
+    ? parsed.protocol
+    : (wdKaiInferLegacyProtocol(parsed.provider, baseUrl) || wdKaiDefaultConfig.protocol);
+  const model = typeof parsed.model === 'string' ? parsed.model.trim() : wdKaiDefaultConfig.model;
   const autoGenerateOnLearn = parsed.autoGenerateOnLearn === true;
   const { apiKey } = readStoredAiApiKey(win, options);
-  return { provider, baseUrl, model, transport, apiKey, autoGenerateOnLearn };
+  return { baseUrl, model, protocol, transport, apiKey, autoGenerateOnLearn };
 }
 
 function saveAiSettings(win, input, options = {}) {
   ensureStorageMigrated(win, options);
   const current = loadAiSettings(win, options);
-  const provider = WD_AI_PROVIDERS.some(p => p.id === input?.provider) ? input.provider : current.provider;
+  const protocol = wdKaiValidProtocols.includes(input?.protocol) ? input.protocol : current.protocol;
   const baseUrl = typeof input?.baseUrl === 'string' ? input.baseUrl.trim() : current.baseUrl;
   const model = typeof input?.model === 'string' ? input.model.trim() : current.model;
   const transport = ['auto', 'gm', 'fetch'].includes(input?.transport) ? input.transport : current.transport;
   const apiKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : current.apiKey;
   const autoGenerateOnLearn = typeof input?.autoGenerateOnLearn === 'boolean' ? input.autoGenerateOnLearn : current.autoGenerateOnLearn;
-  const cfgRes = writeStoredAiConfig(win, { provider, baseUrl, model, transport, autoGenerateOnLearn }, options);
+  const cfgRes = writeStoredAiConfig(win, { baseUrl, model, protocol, transport, autoGenerateOnLearn }, options);
   if (!cfgRes.ok) {
     return { ok: false, error: cfgRes.error || '写入 AI 配置失败，请检查存储权限。' };
   }
@@ -6982,7 +6886,7 @@ function saveAiSettings(win, input, options = {}) {
     ok: true,
     backend: keyRes.backend || cfgRes.backend,
     degraded: Boolean(keyRes.degraded || cfgRes.degraded),
-    settings: { provider, baseUrl, model, transport, apiKey, autoGenerateOnLearn },
+    settings: { baseUrl, model, protocol, transport, apiKey, autoGenerateOnLearn },
   };
 }
 
@@ -7019,7 +6923,7 @@ function saveKnowledgeCache(win, key, entry, policy = {}) {
   return setLruCacheEntry(win, WD_AI_STORAGE_KEYS.cache, key, {
     schemaVersion: WD_AI_CACHE_SCHEMA_VERSION,
     cachedAt: Number(entry.cachedAt) || Date.now(),
-    provider: entry.provider || '',
+    baseUrl: entry.baseUrl || '',
     model: entry.model || '',
     scope: entry.scope || 'course',
     tree: entry.tree,
@@ -7045,6 +6949,35 @@ function redactAiSecret(text, apiKey = '') {
   return out;
 }
 
+function wdKaiIsLoopbackHost(hostname) {
+  return ['127.0.0.1', 'localhost', '[::1]'].includes(String(hostname || '').toLowerCase());
+}
+
+function isLoopbackAiBaseUrl(baseUrl) {
+  const raw = String(baseUrl ?? '').trim();
+  if (!raw) return false;
+  try {
+    return wdKaiIsLoopbackHost(new URL(raw).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function hasAiAuthConfigured(settings = {}) {
+  return Boolean(String(settings?.apiKey ?? '').trim() || isLoopbackAiBaseUrl(settings?.baseUrl));
+}
+
+function wdKaiIsPublicModelsHost(baseUrl) {
+  const raw = String(baseUrl ?? '').trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+}
+
 function normalizeAiBaseUrl(baseUrl) {
   const raw = String(baseUrl ?? '').trim();
   if (!raw) throw new Error('未填写 Base URL');
@@ -7054,7 +6987,7 @@ function normalizeAiBaseUrl(baseUrl) {
   } catch {
     throw new Error('Base URL 格式非法，请以 https:// 开头');
   }
-  const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  const isLoopback = wdKaiIsLoopbackHost(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new Error('Base URL 仅支持 https://（或本机 http://127.0.0.1 / localhost）');
   }
@@ -7062,16 +6995,29 @@ function normalizeAiBaseUrl(baseUrl) {
 }
 
 function resolveAiProtocol(settings = {}) {
-  const providerId = String(settings?.provider || '').trim();
-  const rawUrl = String(settings?.baseUrl || '').trim();
-  const preset = WD_AI_PROVIDERS.find(item => item.id === providerId);
-  if (preset?.protocol === 'anthropic') {
-    if (/\/chat\/completions\/?$/iu.test(rawUrl)) return 'openai';
-    return 'anthropic';
+  const explicit = String(settings?.protocol || '').trim().toLowerCase();
+  if (explicit === 'openai' || explicit === 'anthropic' || explicit === 'gemini') {
+    return explicit;
   }
-  if (preset?.protocol === 'gemini') {
-    if (/\/openai(?:\/|$)/iu.test(rawUrl) || /\/chat\/completions\/?$/iu.test(rawUrl)) return 'openai';
-    return 'gemini';
+  const rawUrl = String(settings?.baseUrl || '').trim();
+  if (!explicit) {
+    const legacyProto = wdKaiInferLegacyProtocol(settings?.provider, rawUrl);
+    if (legacyProto) return legacyProto;
+  }
+  if (!rawUrl) return 'openai';
+  try {
+    const url = new URL(rawUrl);
+    const host = url.hostname.toLowerCase();
+    const path = url.pathname.replace(/\/+$/u, '');
+    if (/\/chat\/completions$/iu.test(path)) return 'openai';
+    if (/\/messages$/iu.test(path)) return 'anthropic';
+    if (/\/models\/[^/]+:generatecontent$/iu.test(path)) return 'gemini';
+    if (host === 'api.anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
+    if (host === 'generativelanguage.googleapis.com' || host.endsWith('.generativelanguage.googleapis.com')) {
+      return /\/openai(?:\/|$)/iu.test(path) ? 'openai' : 'gemini';
+    }
+  } catch {
+    // Fallback to OpenAI-compatible while typing partial/invalid URLs
   }
   return 'openai';
 }
@@ -7176,7 +7122,7 @@ function classifyAiHttpError({ status, bodyText = '', action = 'chat', protocol 
       label: 'Key 无效',
       statusCode: status,
       message: `API Key 无效或已过期（HTTP ${status}${suffix}）`,
-      hint: '请检查 API Key 是否复制完整、未包含多余空格，且与当前选择的服务商匹配。',
+      hint: '请检查 API Key 是否复制完整、未包含多余空格，且与当前配置的 Base URL 匹配。',
     };
   }
   if (status === 403) {
@@ -7250,7 +7196,7 @@ function classifyAiHttpError({ status, bodyText = '', action = 'chat', protocol 
     label: '请求失败',
     statusCode: status,
     message: `接口返回错误（HTTP ${status}${suffix}）`,
-    hint: '请检查所选服务商协议、Base URL 与模型配置是否一致。',
+    hint: '请检查接口协议、Base URL 与模型配置是否一致。',
   };
 }
 
@@ -7991,7 +7937,7 @@ async function invokeAiChat({
 
 const wdKaiNonChatModelRe = /(?:^|[/:-])(embedding|embed|text-embedding|bge-|rerank|whisper|tts|speech|audio|dall-e|imagen|flux|stable-diffusion|midjourney|moderation|omni-moderation|realtime|transcribe|sora|veo)(?:$|[/:-])/iu;
 
-function parseModelsListResponse(text, protocol = 'openai', providerId = '') {
+function parseModelsListResponse(text, protocol = 'openai', preferredModel = '') {
   let parsed;
   try {
     parsed = JSON.parse(String(text ?? ''));
@@ -8056,10 +8002,10 @@ function parseModelsListResponse(text, protocol = 'openai', providerId = '') {
       nonChat: wdKaiNonChatModelRe.test(item.id),
     });
   }
-  const presetDefaultModel = WD_AI_PROVIDERS.find(p => p.id === providerId)?.model || '';
+  const preferred = String(preferredModel || '').trim();
   deduped.sort((a, b) => {
-    if (a.id === presetDefaultModel && b.id !== presetDefaultModel) return -1;
-    if (b.id === presetDefaultModel && a.id !== presetDefaultModel) return 1;
+    if (preferred && a.id === preferred && b.id !== preferred) return -1;
+    if (preferred && b.id === preferred && a.id !== preferred) return 1;
     if (a.nonChat !== b.nonChat) return a.nonChat ? 1 : -1;
     return a.id.localeCompare(b.id);
   });
@@ -8068,10 +8014,9 @@ function parseModelsListResponse(text, protocol = 'openai', providerId = '') {
 
 async function fetchAiModels(settings = {}, options = {}) {
   const startedAt = Date.now();
-  const providerId = String(settings?.provider || wdKaiDefaultConfig.provider);
-  const preset = WD_AI_PROVIDERS.find(p => p.id === providerId) || getAiProviderPreset(providerId);
   const protocol = resolveAiProtocol(settings);
   const apiKey = String(settings?.apiKey ?? '').trim();
+  const preferredModel = String(settings?.model ?? '').trim();
   const transport = ['auto', 'gm', 'fetch'].includes(settings?.transport) ? settings.transport : 'auto';
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
 
@@ -8082,7 +8027,7 @@ async function fetchAiModels(settings = {}, options = {}) {
       category: 'config_error',
       label: '配置不完整',
       message: '请先填写 Base URL 再获取模型列表',
-      hint: '选择预置服务商会自动填充 Base URL；自定义模式请填写完整 https:// 接口地址。',
+      hint: '请填写完整的 https:// 接口地址（例如 https://api.openai.com/v1）。',
       latencyMs: 0,
     };
   }
@@ -8100,7 +8045,7 @@ async function fetchAiModels(settings = {}, options = {}) {
       latencyMs: 0,
     };
   }
-  if (preset?.requiresApiKey && !apiKey) {
+  if (!hasAiAuthConfigured({ ...settings, apiKey })) {
     return {
       ok: false,
       models: [],
@@ -8144,7 +8089,7 @@ async function fetchAiModels(settings = {}, options = {}) {
         protocol,
       };
     }
-    const models = parseModelsListResponse(res.text, protocol, providerId);
+    const models = parseModelsListResponse(res.text, protocol, preferredModel);
     if (!models.length) {
       return {
         ok: false,
@@ -8168,7 +8113,7 @@ async function fetchAiModels(settings = {}, options = {}) {
       channel: res.channel,
       endpoint,
       protocol,
-      publicModelList: Boolean(preset?.publicModelList),
+      publicModelList: wdKaiIsPublicModelsHost(settings.baseUrl),
     };
   } catch (err) {
     const latencyMs = Math.max(1, Date.now() - startedAt);
@@ -8189,8 +8134,6 @@ async function fetchAiModels(settings = {}, options = {}) {
 
 async function testAiConnection(settings = {}, options = {}) {
   const startedAt = Date.now();
-  const providerId = String(settings?.provider || wdKaiDefaultConfig.provider);
-  const preset = WD_AI_PROVIDERS.find(p => p.id === providerId) || getAiProviderPreset(providerId);
   const protocol = resolveAiProtocol(settings);
   const apiKey = String(settings?.apiKey ?? '').trim();
   const model = String(settings?.model ?? '').trim();
@@ -8207,7 +8150,7 @@ async function testAiConnection(settings = {}, options = {}) {
       model,
       latencyMs: 0,
       message: '请先填写 Base URL',
-      hint: '选择预置服务商会自动填入默认地址；自定义档必须填写 Base URL。',
+      hint: '请填写完整的 https:// 接口地址（或本机 http://127.0.0.1 / localhost）。',
     };
   }
   try {
@@ -8225,7 +8168,7 @@ async function testAiConnection(settings = {}, options = {}) {
       hint: '请检查地址协议（仅支持 https:// 或本机回环）。',
     };
   }
-  if (preset?.requiresApiKey && !apiKey) {
+  if (!hasAiAuthConfigured({ ...settings, apiKey })) {
     return {
       ok: false,
       category: 'invalid_key',
@@ -8257,8 +8200,8 @@ async function testAiConnection(settings = {}, options = {}) {
       };
     }
     if (listRes.ok) {
-      const testedWhat = preset?.publicModelList
-        ? `已测：接口连通性与模型列表（获取到 ${listRes.models.length} 个模型；注意该服务商 /models 公开，未校验 Key 鉴权）`
+      const testedWhat = listRes.publicModelList
+        ? `已测：接口连通性与模型列表（获取到 ${listRes.models.length} 个模型；注意该接口 /models 公开，未校验 Key 鉴权）`
         : `已测：接口连通性与 API Key 鉴权（获取到 ${listRes.models.length} 个模型）`;
       const notTestedWhat = '未测：尚未选择模型，未发起对话推理，无法确认具体模型权限与账户余额';
       return {
@@ -8384,7 +8327,7 @@ async function testAiConnection(settings = {}, options = {}) {
         protocol,
         endpoint,
         message: parseErr?.message || '接口返回了无法识别的响应格式',
-        hint: '请检查 Base URL 与所选服务商协议是否匹配。',
+        hint: '请检查 Base URL 与接口协议是否匹配。',
       };
     }
     return {
@@ -8464,32 +8407,46 @@ function buildSectionPrompt(courseTitle, section, segments, chunkInfo = null) {
   return { system, user };
 }
 
+function wdKaiFormatAggRef(p) {
+  const ref = p?.segId ? `[${p.segId}]` : (p?.timestamp ? `(${p.timestamp})` : '');
+  let rawQuote = '';
+  if (p?.citation) {
+    const highConfidenceQuote = Boolean(
+      p.citation.verified
+      && (p.citation.similarity == null || p.citation.similarity >= WD_CITATION_DEFAULTS.quoteSimilarityThreshold),
+    );
+    if (highConfidenceQuote) rawQuote = p.citation.rawQuote || '';
+  } else if (p?.quote) {
+    rawQuote = p.quote;
+  }
+  const clean = String(rawQuote || '').replace(/[\r\n()（）]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+  return clean ? `${ref}(原话:${clean})` : ref;
+}
+
 function buildSectionChunkAggregationPrompt(courseTitle, section, chunkPayloads) {
-  const formatRef = p => (p?.segId ? `[${p.segId}]` : (p?.timestamp ? `(${p.timestamp})` : ''));
   const digest = chunkPayloads.map((c, idx) => {
-    const pts = (c.keyPoints || []).map(p => `${p.text}${formatRef(p)}`).join('；');
-    const topics = (c.outline || []).map(t => `${t.name}: ${(t.points || []).map(p => `${p.text}${formatRef(p)}`).join('、')}`).join(' | ');
+    const pts = (c.keyPoints || []).map(p => `${p.text}${wdKaiFormatAggRef(p)}`).join('；');
+    const topics = (c.outline || []).map(t => `${t.name}: ${(t.points || []).map(p => `${p.text}${wdKaiFormatAggRef(p)}`).join('、')}`).join(' | ');
     return `分段${idx + 1} 摘要：${c.summary || ''}\n  要点：${pts}\n  主题：${topics}`;
   }).join('\n');
   const system = [
     '你是课程学习卡片聚合助手。下面是一节较长课程各个分段的初步提炼结果，请合并重复知识点并收敛为一份完整、易速览的单节学习 JSON（不要任何额外说明）。',
-    'JSON Schema：{"summary":"整节1~2句完整核心结论(20~80字，禁止省略号与标题复述)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","segId":"S01","quote":"对应原话短句"}],"outline":[{"name":"二级主题(<=16字，完整无省略号，收敛为2~4组)","points":[{"text":"完整知识点陈述(8~36字，无省略号)","segId":"S01","quote":"对应原话短句"}]}],"glossary":[{"term":"术语","definition":"一句完整白话解释(禁止「课程提及：」前缀与省略号)","isCore":true,"importance":"本课重点","segId":"S01","quote":"对应原话短句"}]}',
-    '要求：keyPoints 严格 3~6 条（宁少不凑），合并同类要点；glossary 标注 isCore 与 importance（"本课重点" 或 "拓展提及"）；所有出处只引用输入中已有的分段编号 segId（如 "S01"），严禁编造编号或时间戳；所有字段严禁以省略号结尾。',
+    'JSON Schema：{"summary":"整节1~2句完整核心结论(20~80字，禁止省略号与标题复述)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","segId":"S01","quote":"沿用输入(原话:…)或留空"}],"outline":[{"name":"二级主题(<=16字，完整无省略号，收敛为2~4组)","points":[{"text":"完整知识点陈述(8~36字，无省略号)","segId":"S01","quote":"沿用输入(原话:…)或留空"}]}],"glossary":[{"term":"术语","definition":"一句完整白话解释(禁止「课程提及：」前缀与省略号)","isCore":true,"importance":"本课重点","segId":"S01","quote":"沿用输入(原话:…)或留空"}]}',
+    '要求：keyPoints 严格 3~6 条（宁少不凑），合并同类要点；glossary 标注 isCore 与 importance（"本课重点" 或 "拓展提及"）；所有出处只引用输入中已有的分段编号 segId（如 "S01"），严禁编造编号或时间戳；quote 必须原样沿用输入中附带的「(原话:…)」，若无原话可参照则留空字符串 ""，严禁把改写后的 text 复制进 quote；所有字段严禁以省略号结尾。',
   ].join('\n');
   return { system, user: `课程：《${courseTitle}》\n课节：《${section.title}》\n\n各分段结果：\n${digest}` };
 }
 
 function buildCourseAggregationPrompt(courseTitle, sectionTrees) {
-  const formatRef = p => (p?.segId ? `[${p.segId}]` : (p?.timestamp ? `(${p.timestamp})` : ''));
   const digest = sectionTrees.map(sec => {
-    const kps = (sec.keyPoints || []).slice(0, 4).map(p => `${p.text}${formatRef(p)}`).join('；');
-    const lines = (sec.outline || sec.topics || []).map(t => `  - ${t.name}: ${(t.points || []).map(p => `${p.text}${formatRef(p)}`).join('；')}`);
+    const kps = (sec.keyPoints || []).slice(0, 4).map(p => `${p.text}${wdKaiFormatAggRef(p)}`).join('；');
+    const lines = (sec.outline || sec.topics || []).map(t => `  - ${t.name}: ${(t.points || []).map(p => `${p.text}${wdKaiFormatAggRef(p)}`).join('；')}`);
     return `课节ID=${sec.sectionId} 《${sec.title}》\n  一句话概览：${sec.summary || ''}\n  核心要点：${kps}\n${lines.join('\n')}`;
   }).join('\n');
   const system = [
     '你是课程知识体系聚合助手。下面是一门课各课节的提炼结果，请输出整门课级总览与去重后的知识地图 JSON（只输出 JSON）。',
-    'JSON 格式：{"overview":"1~2句完整陈述句讲清整门课核心问题与关键结论(25~90字，禁止罗列课节标题充数，禁止省略号)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","sectionId":"原sectionId","segId":"S01","quote":"对应原话短句"}],"sections":[{"sectionId":"原sectionId","summary":"该节完整核心结论(禁止省略号)","outline":[{"name":"二级主题(无省略号)","points":[{"text":"完整知识点陈述(无省略号)","segId":"S01","quote":"对应原话短句"}]}]}]}',
-    '要求：全课 keyPoints 选 3~6 条（宁少不凑），同一知识点在不同课节重复出现时必须合并去重；所有出处只引用输入中出现的原 sectionId 与分段编号 segId（如 "S01"），严禁编造编号或时间戳；所有输出字段严禁以省略号结尾。',
+    'JSON 格式：{"overview":"1~2句完整陈述句讲清整门课核心问题与关键结论(25~90字，禁止罗列课节标题充数，禁止省略号)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","sectionId":"原sectionId","segId":"S01","quote":"沿用输入(原话:…)或留空"}],"sections":[{"sectionId":"原sectionId","summary":"该节完整核心结论(禁止省略号)","outline":[{"name":"二级主题(无省略号)","points":[{"text":"完整知识点陈述(无省略号)","segId":"S01","quote":"沿用输入(原话:…)或留空"}]}]}]}',
+    '要求：全课 keyPoints 选 3~6 条（宁少不凑），同一知识点在不同课节重复出现时必须合并去重；所有出处只引用输入中出现的原 sectionId 与分段编号 segId（如 "S01"），严禁编造编号或时间戳；quote 必须原样沿用输入中附带的「(原话:…)」，若无原话可参照则留空字符串 ""，严禁把改写后的 text 复制进 quote；所有输出字段严禁以省略号结尾。',
   ].join('\n');
   return { system, user: `课程：《${courseTitle}》\n\n各课节摘要与要点：\n${digest}` };
 }
@@ -8908,7 +8865,7 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
     };
   }
 
-  if (!settings?.apiKey?.trim()) {
+  if (!hasAiAuthConfigured(settings)) {
     const zero = buildZeroAiGuide(courseData, { scope, sectionId: targetSectionId, fallbackReason: '未配置 API Key，当前展示本地摘要（未使用 AI）。' });
     return {
       ...zero,
@@ -9531,7 +9488,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
     return merged.map(item => item.chosen);
   };
 
-  const persistCourseArchive = ({ courseData, tree, markdown, estimates, usedAi, fallback, failedSections, provider, model, channel, cachedAt, meta = {} }) => {
+  const persistCourseArchive = ({ courseData, tree, markdown, estimates, usedAi, fallback, failedSections, baseUrl, model, channel, cachedAt, meta = {} }) => {
     const cid = courseData?.courseId || tree?.courseId || meta.courseId || null;
     if (!cid || cid === 'unknown') return null;
     const prev = loadCourseGuideArchive(win, cid, { gmStorage });
@@ -9579,7 +9536,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
         markdown: prev.markdown,
         courseData: mergedCourseData || prev.courseData,
         estimates: prev.estimates || estimates,
-        provider: prev.provider,
+        baseUrl: prev.baseUrl,
         model: prev.model,
         channel: prev.channel,
         cachedAt: prev.cachedAt,
@@ -9640,7 +9597,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
       markdown: mergedMarkdown,
       courseData: mergedCourseData,
       estimates,
-      provider,
+      baseUrl,
       model,
       channel,
       cachedAt: mergedCachedAt,
@@ -9656,14 +9613,14 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
     return null;
   };
 
-  const extractSingleAiSectionTree = (sourceTree, focusSecId, { provider, model, channel, cachedAt, diagnostics = null, hasAnySubtitle = undefined } = {}, matchSettings = null) => {
+  const extractSingleAiSectionTree = (sourceTree, focusSecId, { baseUrl, model, channel, cachedAt, diagnostics = null, hasAnySubtitle = undefined } = {}, matchSettings = null) => {
     if (!sourceTree || !focusSecId) return null;
     const matchedSec = (sourceTree.sections || []).find(s => String(s?.sectionId || 'current') === String(focusSecId));
     if (!matchedSec || matchedSec.mode !== 'ai' || matchedSec.hasSubtitle === false) return null;
     if (matchSettings) {
-      const sameProvider = !provider || !matchSettings.provider || provider === matchSettings.provider;
+      const sameBaseUrl = !baseUrl || !matchSettings.baseUrl || baseUrl === matchSettings.baseUrl;
       const sameModel = !model || !matchSettings.model || model === matchSettings.model;
-      if (!sameProvider || !sameModel) return null;
+      if (!sameBaseUrl || !sameModel) return null;
     }
     const singleTree = {
       ...sourceTree,
@@ -9703,9 +9660,9 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
       const hit = loadKnowledgeCache(win, key);
       if (!hit?.usedAi) continue;
       if (matchSettings) {
-        const sameProvider = !hit.provider || !matchSettings.provider || hit.provider === matchSettings.provider;
+        const sameBaseUrl = !hit.baseUrl || !matchSettings.baseUrl || hit.baseUrl === matchSettings.baseUrl;
         const sameModel = !hit.model || !matchSettings.model || hit.model === matchSettings.model;
-        if (!sameProvider || !sameModel) continue;
+        if (!sameBaseUrl || !sameModel) continue;
       }
       return { key, hit };
     }
@@ -9713,7 +9670,6 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
   };
 
   return {
-    providers: WD_AI_PROVIDERS,
     privacyNotice: WD_AI_PRIVACY_NOTICE,
     storageKeys: WD_AI_STORAGE_KEYS,
     hasGmTransport: () => typeof gmRequest === 'function',
@@ -9762,7 +9718,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
       if (capturingCourses.has(targetId)) return getCourseGuideSummary(win, targetId, { gmStorage });
       const existing = getCourseGuideSummary(win, targetId, { gmStorage });
       const settings = loadAiSettings(win, { gmStorage });
-      const wantsAutoAi = Boolean(triggerAutoAi && settings.autoGenerateOnLearn && settings.apiKey?.trim());
+      const wantsAutoAi = Boolean(triggerAutoAi && settings.autoGenerateOnLearn && hasAiAuthConfigured(settings));
       if (existing && (existing.status === 'ai' || (!wantsAutoAi && capturedSessions.get(targetId) === existing.status))) {
         return existing;
       }
@@ -9803,7 +9759,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
             saveKnowledgeCache(win, cacheKey, {
               ...aiRes,
               scope: 'course',
-              provider: settings.provider,
+              baseUrl: settings.baseUrl,
               model: settings.model,
             });
             summary = persistCourseArchive({
@@ -9814,7 +9770,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
               usedAi: aiRes.usedAi,
               fallback: aiRes.fallback,
               failedSections: aiRes.failedSections || [],
-              provider: settings.provider,
+              baseUrl: settings.baseUrl,
               model: settings.model,
               channel: aiRes.channel,
               cachedAt: Date.now(),
@@ -9992,7 +9948,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
             const archivedHit = extractSingleAiSectionTree(
               archived.tree,
               focusSecId,
-              { provider: archived.provider, model: archived.model, channel: archived.channel, cachedAt: archived.cachedAt || archived.updatedAt },
+              { baseUrl: archived.baseUrl, model: archived.model, channel: archived.channel, cachedAt: archived.cachedAt || archived.updatedAt },
               useAi ? currentSettings : null,
             );
             if (archivedHit) {
@@ -10068,7 +10024,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
             saveKnowledgeCache(win, cacheKey, {
               ...aiRes,
               scope: effectiveScope,
-              provider: currentSettings.provider,
+              baseUrl: currentSettings.baseUrl,
               model: currentSettings.model,
             });
             persistCourseArchive({
@@ -10079,7 +10035,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
               usedAi: aiRes.usedAi,
               fallback: aiRes.fallback,
               failedSections: aiRes.failedSections || [],
-              provider: currentSettings.provider,
+              baseUrl: currentSettings.baseUrl,
               model: currentSettings.model,
               channel: aiRes.channel,
               cachedAt: Date.now(),
@@ -10156,7 +10112,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
               usedAi: cached.hit.usedAi,
               fallback: cached.hit.fallback,
               failedSections: cached.hit.failedSections || [],
-              provider: cached.hit.provider,
+              baseUrl: cached.hit.baseUrl,
               model: cached.hit.model,
               channel: cached.hit.channel,
               cachedAt: cached.hit.cachedAt,
@@ -10185,7 +10141,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
               courseCached.hit.tree,
               focusSecId,
               {
-                provider: courseCached.hit.provider,
+                baseUrl: courseCached.hit.baseUrl,
                 model: courseCached.hit.model,
                 channel: courseCached.hit.channel,
                 cachedAt: courseCached.hit.cachedAt,
@@ -10200,7 +10156,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
                 archived.tree,
                 focusSecId,
                 {
-                  provider: archived.provider,
+                  baseUrl: archived.baseUrl,
                   model: archived.model,
                   channel: archived.channel,
                   cachedAt: archived.cachedAt || archived.updatedAt,
@@ -10274,7 +10230,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
           saveKnowledgeCache(win, cacheKey, {
             ...result,
             scope: effectiveScope,
-            provider: settings.provider,
+            baseUrl: settings.baseUrl,
             model: settings.model,
           });
         }
@@ -10287,7 +10243,7 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
             usedAi: result.usedAi,
             fallback: result.fallback,
             failedSections: result.failedSections || [],
-            provider: settings.provider,
+            baseUrl: settings.baseUrl,
             model: settings.model,
             channel: result.channel,
             cachedAt: Date.now(),
@@ -10890,8 +10846,8 @@ async function askSectionQuestion({ win, courseTitle, courseId, section, questio
     };
   }
   const cfg = settings || loadAiSettings(win);
-  if (!cfg?.apiKey?.trim()) {
-    return { ok: false, needsAiConfig: true, error: '需先配置 AI：请先点击「AI 设置」填写 Provider、Base URL 与 API Key。' };
+  if (!hasAiAuthConfigured(cfg)) {
+    return { ok: false, needsAiConfig: true, error: '需先配置 AI：请先点击「AI 配置」填写 Base URL 与 API Key。' };
   }
   try { validateAiEndpoint(cfg); } catch (err) {
     return { ok: false, needsAiConfig: true, error: `AI 配置无效（${err.message}），请检查「AI 设置」。` };
@@ -11123,15 +11079,15 @@ async function generateSectionQuiz({ win, courseTitle, courseId, section, settin
   if (!forceRefresh) {
     const cached = loadSectionQuiz(win, courseId, sectionId);
     if (cached) {
-      const sameProvider = !cached.provider || !cfg?.provider || cached.provider === cfg.provider;
+      const sameBaseUrl = !cached.baseUrl || !cfg?.baseUrl || cached.baseUrl === cfg.baseUrl;
       const sameModel = !cached.model || !cfg?.model || cached.model === cfg.model;
-      if (!cfg?.apiKey?.trim() || (sameProvider && sameModel)) {
+      if (!hasAiAuthConfigured(cfg) || (sameBaseUrl && sameModel)) {
         return { ok: true, quiz: cached, fromCache: true };
       }
     }
   }
-  if (!cfg?.apiKey?.trim()) {
-    return { ok: false, needsAiConfig: true, error: '需先配置 AI：请先点击「AI 设置」填写 Provider、Base URL 与 API Key 后再使用「用 AI 出题」。' };
+  if (!hasAiAuthConfigured(cfg)) {
+    return { ok: false, needsAiConfig: true, error: '需先配置 AI：请先点击「AI 配置」填写 Base URL 与 API Key 后再使用「用 AI 出题」。' };
   }
   try { validateAiEndpoint(cfg); } catch (err) {
     return { ok: false, needsAiConfig: true, error: `AI 配置无效（${err.message}），请检查「AI 设置」。` };
@@ -11153,7 +11109,7 @@ async function generateSectionQuiz({ win, courseTitle, courseId, section, settin
       cachedAt: Date.now(),
       sectionId,
       sectionTitle: section?.title || '当前课节',
-      provider: cfg.provider,
+      baseUrl: cfg.baseUrl,
       model: cfg.model,
       questions,
       attempt: { answers: {}, submitted: false, submittedAt: null },
@@ -12104,6 +12060,92 @@ async function renderKnowledgeMindmap({ svg, markdown, onSeek, importer, skipCdn
   return wdKmapRenderFallbackSvg(svg, markdown, onSeek);
 }
 
+const wdBrandSvgNs = 'http://www.w3.org/2000/svg';
+
+const wdCmdiEmblemPaths = [
+  {
+    fill: 'var(--cmdi-green)',
+    d: 'm 303.94434,190.02541 c -27.51878,-36.39255 -68.62753,-73.63677 -79.99218,-82.84938 -7.95801,-6.44699 -15.87023,-9.688803 -23.68172,-9.578911 -7.83896,0.09158 -15.39403,3.333391 -22.09744,9.157661 -1.33702,1.16303 -3.26929,2.87551 -5.64112,4.99093 -16.34643,13.77312 -66.83262,60.18416 -67.97733,61.26476 -3.83706,3.58065 -8.736412,5.93417 -14.240168,5.74186 -4.862719,-0.20147 -10.174163,-2.381 -15.63213,-7.42687 C 70.92761,167.85471 53.674573,154.31053 33.518558,131.65447 21.109924,117.70735 10.871657,105.28956 10.871657,105.28956 c 0,0 -2.2711,4.67956 -3.5440151,7.94885 -1.0622889,2.71982 -0.1465226,4.42315 0.3663065,5.16492 6.7400396,9.66133 37.5006296,46.46598 79.8914506,83.00505 7.774855,6.69426 15.870231,9.68881 23.690871,9.58808 7.8298,-0.10074 15.40319,-3.33339 22.08829,-9.15766 1.33701,-1.17219 3.26928,-2.88467 5.65027,-5.00009 16.33727,-13.76397 46.93302,-41.80473 61.42961,-55.25734 3.10444,-2.80224 5.39386,-4.9085 6.54772,-6.00742 3.82791,-3.58065 8.73641,-5.93417 14.23101,-5.7327 4.86272,0.19231 9.98185,2.59162 15.64129,7.42686 9.06609,7.73823 23.75498,21.3282 41.15454,39.671 12.80241,13.48924 22.57364,26.09018 22.67437,26.22755 0,0 2.38099,-4.84441 3.64475,-8.15948 1.04397,-2.72898 0.14652,-4.27663 -0.39378,-4.98177',
+  },
+  {
+    fill: 'var(--cmdi-blue)',
+    d: 'M 156.10156,0.03131407 C 137.03789,0.52973098 114.77341,7.1359501 93.236325,24.546939 64.362242,47.871483 27.182379,82.203304 17.749996,92.560611 c 0,0 7.032042,8.745959 18.076172,19.570309 2.133733,1.82237 4.385744,1.3185 6.253907,-0.65039 28.562721,-27.582854 59.508025,-55.725024 77.457035,-69.617185 30.29351,-23.416119 65.82473,-25.686148 100.45898,1.988282 12.89398,10.320675 24.34062,20.521892 41.0625,37.738281 21.38312,23.306232 35.33966,42.775662 50.60547,64.726562 0,0 -0.0636,-5.87932 -1.75781,-13.68164 -0.28389,-1.31871 -0.87122,-3.46178 -1.81446,-5.35742 -3.0678,-6.1631 -16.5557,-29.294843 -36.13476,-52.152346 C 233.13773,29.78552 208.6403,15.974983 192.92578,7.7422516 183.81906,2.9505093 170.92886,-0.35634353 156.10156,0.03131407 Z M 174.20312,44.796939 C 163.23454,44.687047 151.8957,47.985282 140.57226,56.250064 126.3779,66.625686 67.914597,120.91294 56.449215,133.8985 c 0,0 8.233,9.0834 20.56836,19.3125 3.19602,2.73814 7.079332,2.16165 10.421875,-1.19922 22.50952,-22.63771 68.45213,-63.150567 74.61523,-68.0957 17.32628,-14.707192 37.50228,-15.999325 55.98243,-2.16211 44.86334,33.60859 84.54217,86.49463 91.35546,96.35742 0,0 1.02645,-4.87142 1.63086,-9.23047 0.0366,-0.25642 0.87973,-4.18627 -1.37304,-7.49218 -42.07026,-60.76103 -86.85211,-98.241836 -104.04102,-107.591801 -9.8399,-5.370964 -20.43767,-8.890108 -31.40625,-9 z',
+  },
+  {
+    fill: 'var(--cmdi-blue)',
+    d: 'm 2.2636683,130.48249 c 0,0 -1.0264543,4.87143 -1.63085941,9.23046 -0.027473,0.24726 -0.86997028,4.17578 1.38281251,7.5 42.0794186,60.74272 86.8527046,98.24319 104.0507786,107.58399 19.67064,10.73277 42.37131,14.06667 65.02735,-2.46289 14.19436,-10.36646 72.65766,-64.66228 84.12304,-77.63867 0,0 -8.2336,-9.0939 -20.57812,-19.30469 -3.19602,-2.7473 -7.07872,-2.1603 -10.41211,1.19141 -22.50952,22.63771 -68.45275,63.15056 -74.625,68.0957 -17.31712,14.70718 -37.49252,16.00787 -55.972657,2.15234 C 48.765558,193.22156 9.0952779,140.35444 2.2636683,130.48249 Z m -2.26171879,31.79492 c 0,0 -0.11950648,5.6687 1.75781249,13.68164 0.3022026,1.30955 0.8601041,3.46178 1.8125,5.35742 3.067814,6.16309 16.557047,29.29484 36.126953,52.15234 38.819293,45.33039 63.316715,59.14032 79.031255,67.37305 20.81534,10.96171 61.40325,14.15734 99.6914,-16.80469 28.86492,-23.31538 66.06176,-57.6466 75.49414,-68.0039 0,0 -7.03204,-8.75513 -18.07617,-19.57032 -2.13374,-1.82236 -4.3955,-1.32765 -6.26367,0.6504 -28.56272,27.5737 -59.50803,55.72381 -77.45703,69.59765 -30.29352,23.43444 -65.8339,25.70642 -100.458987,-1.98633 C 78.775334,254.41315 67.319528,244.21119 50.597653,227.00397 29.214531,203.68858 15.258601,184.23746 0.00194951,162.27741 Z',
+  },
+];
+
+const wdCmdiCmWordmarkPaths = [
+  'm 781.3418,15.791016 -0.51172,1.0625 c -7.17959,14.47825 -17.61958,27.327479 -30.95313,38.261718 -0.13736,0.119049 6.89468,5.513116 11.01563,8.123047 8.04042,-7.152128 14.6536,-14.2769 19.64453,-21.154297 h 39.14844 c -6.91404,8.992816 -13.68987,16.327529 -21.49219,21.4375 -5.16492,-4.587984 -9.61716,-8.250232 -16.26563,-13.460937 l -0.94335,-0.734375 -8.42383,9.140625 1.09961,0.861328 c 5.93416,4.871871 9.33907,7.892712 13.24023,11.601563 -10.23825,5.549537 -21.46383,9.935901 -34.27539,13.736328 0,0 8.3869,11.392965 8.625,11.310546 7.61001,-2.655719 23.06881,-9.523504 29.75391,-12.554687 -8.8463,17.463645 -28.24138,31.445845 -41.70313,38.808595 0,0 5.80411,6.22782 10.35547,9.83594 21.4747,-9.83532 36.20117,-28.92969 36.20117,-28.92969 h 29.63477 c -1.91396,10.20163 -10.81634,22.87679 -23.28907,30.52344 -4.9726,-4.92682 -9.79912,-9.77207 -15.6875,-15.04688 l -9.44921,8.22461 c 5.17407,4.78946 9.76168,9.71525 13.64453,13.78125 -18.91971,8.17779 -44.14063,9.33203 -44.14063,9.33203 l 5.23047,11.52149 c 0,0 74.07473,-1.87864 89.05664,-58.83008 l 0.10156,-12.363283 h -36.5664 c 2.37183,-3.168548 3.36133,-6.703125 3.36133,-6.703125 l -13.21485,-2.22461 c 2.51836,-1.382805 4.92578,-2.847883 7.2793,-4.322265 15.79695,-10.119207 26.91531,-22.079394 33.84766,-35.513672 l 0.16406,-0.310547 V 29.189453 h -46.51172 c 1.47438,-2.353517 2.83915,-4.798439 4.09375,-7.234375 l 0.67773,-1.328125 z M 436.50977,17.138672 V 44.335938 H 381.14258 V 120.4082 h 55.36719 v 41.29297 h 14.99218 V 120.4082 h 55.92578 V 44.335938 H 451.50195 V 17.138672 Z m 510.62304,0.300781 V 18.75 c 0.0275,9.661324 -8.3e-4,19.039133 -0.10156,28.160156 h -18.74414 v 13.625 h 18.54297 v 18.105469 c 0,27.546225 -4.72487,41.612575 -15.4668,57.958985 -6.39204,9.97268 -18.12305,16.75 -18.12305,16.75 l 10.7793,10.4668 c 0,0 36.7207,-19.23114 36.7207,-79.580082 l 0.28516,-23.701172 h 24.58789 c -0.27473,24.67072 -1.17188,48.948674 -2.55469,72.181644 -0.22894,7.27117 -3.32549,10.65039 -9.69921,10.65039 -5.36639,-0.10989 -16.17188,-0.13672 -16.17188,-0.13672 0.83334,4.34073 2.44531,14.45898 2.44531,14.45898 h 17.31641 c 12.24379,-0.20146 19.03914,-7.51923 20.1289,-21.84179 1.2546,-21.97837 2.21626,-51.501138 2.88477,-87.527348 L 1000,46.910156 h -38.70898 c 0.174,-9.276702 0.29284,-18.682851 0.32031,-28.115234 V 17.439453 Z M 541.71484,22.339844 V 158.01953 l 128.39844,-0.0742 V 22.339844 Z m 210.18555,0.667968 c 0,0 -12.52729,3.178015 -25.41211,4.917969 -16.5204,2.22531 -26.38281,3.195313 -26.38281,3.195313 L 701.57031,44.125 c 0,0 10.98938,-1.162815 19.47852,-2.673828 v 19.78125 H 698.3457 v 12.902344 h 20.74219 c -5.60448,17.298807 -14.11991,34.057594 -23.36914,47.281254 0,0 9.69675,10.47586 9.80664,10.34765 5.925,-8.35178 11.14608,-17.73735 15.52344,-27.90234 V 161.6543 H 734.3457 V 98.255859 c 4.92682,4.478091 9.4591,8.690861 13.72657,12.683591 l 0.9707,0.99024 9.41406,-10.52344 -0.9707,-0.87891 C 751.26828,95.041909 734.3457,81.296875 734.3457,81.296875 v -7.162109 h 19.95508 V 61.232422 H 734.3457 V 40.408203 c 14.10279,-2.316887 20.32032,-4.195312 20.32032,-4.195312 z m 114.58984,7.802735 v 13.296875 h 60.35743 V 30.810547 Z M 555.45898,35.197266 H 656.39453 V 145.0332 H 555.45898 Z M 565.45117,46.625 v 12.445312 h 33.63477 v 18.902344 h -30.87891 v 12.425782 h 30.87891 v 29.855472 h -35.88867 v 12.46289 h 85.25781 V 120.25391 H 612.38281 V 90.398438 h 30.90821 V 77.972656 H 612.38281 V 59.070312 h 33.78321 V 46.625 Z M 395.58008,57.632812 h 40.92969 v 49.423828 h -40.92969 z m 55.91797,0 h 41.43359 v 49.423828 h -41.43359 z m 409.0039,10.861329 v 13.341797 h 23.7168 c -1.41944,7.573379 -9.69655,32.703642 -20.92383,53.216792 -1.39197,2.53667 -3.33398,4.03711 -3.33398,4.03711 l 3.96484,9.56055 c 0,0 38.72781,-10.45791 50.36719,-12.20703 l 1.39258,3.49023 13.62695,-5.16601 C 925.01756,124.16302 918.4151,109.228 913.48828,98.541016 l -0.56836,-1.21875 -12.32617,5.531254 0.55859,1.24609 c 3.26012,7.26201 6.20931,13.85413 9.18555,21.33594 l -31.77734,7.50976 c 7.01476,-11.46539 15.77904,-37.29963 20.54101,-51.109372 h 33.49805 V 68.494141 Z m -233.88672,23.048828 -10.19335,7.693359 1.03515,1.072262 c 4.16673,4.36821 9.45038,10.78629 13.91016,16.77539 l 0.85156,1.08985 10.63281,-8.09571 L 642,108.99805 c -3.77295,-4.81693 -9.37852,-11.189522 -14.58008,-16.574222 z',
+  'm 470.48633,187.40625 v 86.41211 h 11.19922 v -40.01953 c 1.9231,-2.72899 4.25907,-4.95345 6.89648,-6.54688 2.69235,-1.60259 5.54794,-2.4375 8.50586,-2.4375 3.49823,0 5.91673,0.9802 7.42773,2.97657 1.52933,2.00552 2.30665,5.19372 2.30665,9.40625 v 36.62109 h 11.18164 v -38.0957 c 0,-4.18505 -0.57708,-7.63713 -1.76758,-10.32032 -1.19965,-2.7015 -2.76439,-4.84493 -4.6875,-6.39257 -1.89564,-1.52933 -3.97465,-2.58297 -6.18164,-3.21485 -4.31326,-1.14471 -8.78321,-1.14419 -12.51953,-0.10937 -1.78574,0.45788 -3.52389,1.14456 -5.08985,1.96875 -1.57512,0.78755 -3.04066,1.82269 -4.35937,2.97656 -0.59524,0.57693 -1.20922,1.11643 -1.71289,1.69336 v -34.91797 z m 375.20703,0 v 86.41211 h 8.68164 l 1.53906,-5.0918 c 0.20147,0.19231 0.37484,0.34858 0.54883,0.56836 0.80588,0.94324 1.88564,1.81276 3.22266,2.72852 1.33702,0.8883 2.97693,1.64802 4.83593,2.28906 1.93226,0.60441 4.14867,0.95312 6.59375,0.95312 3.26929,0 6.49213,-0.65178 9.55079,-1.8789 3.08612,-1.26376 5.83312,-3.19563 8.23242,-5.75977 2.37184,-2.56414 4.32275,-5.84237 5.74218,-9.73437 1.43775,-3.8279 2.16993,-8.49876 2.16993,-13.7461 0,-3.79126 -0.40142,-7.1788 -1.15235,-10.13671 -0.75093,-2.93046 -1.76736,-5.49505 -3.05859,-7.65625 -1.30955,-2.15205 -2.82073,-4.00158 -4.5332,-5.4668 -1.68501,-1.44692 -3.47949,-2.61879 -5.34766,-3.52539 -1.7949,-0.90661 -3.70007,-1.54728 -5.5957,-1.87695 -1.84985,-0.37546 -3.61739,-0.55079 -5.23828,-0.55079 -3.49823,0 -6.67641,0.60504 -9.45118,1.80469 -2.02383,0.94324 -3.89251,2.10596 -5.56836,3.52539 v -32.85742 z m 83.82031,0 v 86.41211 h 11.19922 v -86.41211 z m -506.96875,4.3125 c -22.80256,0 -41.39258,18.57305 -41.39258,41.38477 0,22.82087 18.59002,41.42968 41.39258,41.42968 16.5021,0 31.41114,-9.79929 37.98633,-24.92773 l 0.6875,-1.52149 h -11.91406 l -0.29297,0.50391 c -5.54039,9.37744 -15.64245,15.19336 -26.4668,15.19336 -16.88671,0 -30.64062,-13.74523 -30.64062,-30.67773 0,-16.88672 13.75391,-30.63282 30.64062,-30.63282 10.77856,0 20.85172,5.72256 26.35547,15.01758 l 0.33984,0.53125 h 11.89454 L 460.47656,216.5 c -6.63013,-15.05518 -21.5028,-24.78125 -37.93164,-24.78125 z m 107.54883,1.72266 v 12.28125 h 11.19922 v -12.28125 z m 375.58203,0 v 12.28125 h 11.20899 v -12.28125 z m -216.13867,0.38476 v 79.99219 h 11.68555 v -38.72852 c 0,-7.4177 -0.21182,-15.5218 -0.57813,-24.17578 2.10626,5.58617 4.20394,10.83294 6.24609,15.75977 l 19.9004,47.14453 h 5.80468 l 19.88282,-47.14453 c 1.97805,-4.64294 4.07437,-9.91779 6.2539,-15.76953 -0.35715,8.76388 -0.54883,16.91437 -0.54883,24.18554 v 38.72852 h 11.64844 V 193.82617 H 754.3457 l -18.58984,44.66992 c -1.63922,3.8279 -3.67296,9.11179 -6.07227,15.79688 -2.17951,-6.06237 -4.19312,-11.35481 -6.04297,-15.78711 l -18.5996,-44.67969 z m 118.29883,20.9336 c -16.61199,0 -30.06446,13.46296 -30.06446,30.05664 0,16.64861 13.45247,30.10937 30.06446,30.10937 16.62114,0 30.08203,-13.46076 30.08203,-30.10937 0,-16.59368 -13.46089,-30.05664 -30.08203,-30.05664 z m -176.45899,0.17382 c -1.58427,0 -3.18794,0.0839 -4.7539,0.23047 -1.60259,0.17399 -3.13196,0.40166 -4.56055,0.68555 -1.41028,0.29305 -2.80131,0.64967 -4.07422,1.08008 -1.33702,0.43042 -2.47265,0.8883 -3.44336,1.38281 l -0.61328,0.27539 v 9.80859 l 1.49219,-0.55859 c 2.38099,-0.87913 4.7888,-1.6024 7.19726,-2.11523 2.39015,-0.49451 4.94559,-0.7793 7.65625,-0.7793 3.5257,0 6.38289,0.59579 8.44336,1.68555 1.98721,1.13555 3.47109,2.55414 4.35938,4.19336 0.42126,0.77839 0.71467,1.72299 0.88867,2.75781 0.20147,1.10807 0.27344,2.40673 0.27344,3.82617 v 2.41016 c -1.64838,-0.55861 -3.4979,-0.97989 -5.4668,-1.38282 -2.48172,-0.45789 -5.23692,-0.72374 -8.1582,-0.76953 -3.14108,0 -6.01763,0.43949 -8.63672,1.26367 -2.58246,0.86998 -4.88037,2.0959 -6.78516,3.7168 -1.89564,1.59344 -3.38046,3.60976 -4.43359,5.88086 -1.02566,2.29858 -1.5918,4.94333 -1.5918,7.85547 0,2.91213 0.49366,5.5691 1.42774,7.9043 0.93409,2.33519 2.30779,4.35957 4.00195,5.98046 1.72164,1.62091 3.79102,2.90164 6.14453,3.74415 2.32605,0.81502 4.92688,1.25585 7.73828,1.25585 2.033,0 4.00185,-0.23877 5.82422,-0.6875 1.81322,-0.4304 3.50778,-1.04473 5.03711,-1.77734 1.53849,-0.75093 2.9118,-1.62903 4.08398,-2.57226 0.59524,-0.4762 1.11682,-0.95214 1.61133,-1.4375 l 0.80664,5.02734 h 9.59766 v -37.99609 c 0,-1.82237 -0.14715,-3.52598 -0.42188,-5.06446 -0.2381,-1.57512 -0.72298,-3.07644 -1.3457,-4.40429 -1.61175,-3.45244 -4.35951,-6.23689 -8.06836,-8.33399 -3.69969,-2.02385 -8.4703,-3.08594 -14.23047,-3.08594 z m 344.125,0.006 c -3.25096,0.0458 -6.54162,0.68095 -9.5957,1.93555 -3.13192,1.28207 -5.93517,3.24237 -8.37109,5.83398 -2.40847,2.5733 -4.35839,5.83434 -5.81446,9.63477 -1.38281,3.81874 -2.125,8.37818 -2.125,13.51563 0,5.21986 0.76916,9.78064 2.23438,13.50781 1.47439,3.77295 3.60027,6.85021 6.22851,9.21289 2.66488,2.3352 5.85148,4.06539 9.46875,5.10937 3.53485,1.04397 7.38066,1.57617 11.4375,1.57617 3.3517,0 6.58445,-0.28438 9.53321,-0.86132 3.00371,-0.57693 5.54878,-1.40099 7.63672,-2.38086 l 0.56835,-0.32032 v -9.67968 L 995.25586,262.5 c -2.39931,0.86998 -4.81688,1.5741 -7.20703,2.01367 -2.35352,0.4762 -5.03587,0.73242 -7.92969,0.73242 -2.78393,0 -5.37622,-0.37593 -7.74805,-1.00781 -2.30772,-0.67767 -4.37749,-1.7296 -6.0625,-3.1582 -1.73995,-1.40112 -3.08506,-3.26979 -4.10156,-5.56836 -0.86997,-2.07879 -1.36607,-4.57042 -1.4668,-7.45508 h 38.07813 l 0.0469,-1.07031 c 0.0275,-1.18134 0.0547,-1.94107 0.0547,-2.28906 v -1.18165 c 0,-4.9726 -0.58746,-9.3145 -1.78711,-12.90429 -1.16302,-3.59896 -2.80085,-6.59193 -4.86133,-8.91797 -2.08794,-2.33521 -4.57848,-4.06589 -7.4082,-5.14648 -2.8984,-1.10808 -6.11036,-1.65322 -9.36133,-1.60743 z m -393.27734,0.004 c -2.35008,-0.0504 -4.68563,0.20189 -6.74609,0.74219 -1.88648,0.46704 -3.63644,1.14356 -5.22071,2.04101 -1.57512,0.83335 -3.04813,1.86822 -4.30273,3.03125 -0.76925,0.67766 -1.49408,1.42095 -2.19922,2.17188 l -1.47461,-6.54883 h -8.94727 v 57.4375 h 11.17383 v -40.01953 c 1.98721,-2.72898 4.32132,-4.95345 7.01367,-6.54688 2.70151,-1.60259 5.56786,-2.4375 8.44336,-2.4375 3.24181,0 5.5965,0.92616 7.22657,2.78516 1.67584,1.88648 2.49023,5.11041 2.49023,9.59766 v 36.62109 h 11.19141 v -38.0957 c 0,-3.72717 -0.49609,-6.9975 -1.4668,-9.60743 -1.04397,-2.62824 -2.41629,-4.81646 -4.15625,-6.46484 -1.7308,-1.63922 -3.83789,-2.893 -6.19141,-3.63477 -2.11999,-0.6685 -4.4839,-1.02189 -6.83398,-1.07226 z m -52.14063,1.4375 v 57.4375 h 11.20899 v -57.4375 z m 375.5918,0 v 57.4375 h 11.20899 v -57.4375 z m -97.83984,8.16016 c 11.21813,0 20.29297,9.07558 20.29297,20.27539 0,11.23644 -9.07484,20.32031 -20.29297,20.32031 -11.20897,0 -20.29297,-9.08387 -20.29297,-20.32031 0,-11.19981 9.084,-20.27539 20.29297,-20.27539 z m 62.63086,0.29492 c 1.61318,0.0385 3.24823,0.31099 4.86914,0.83984 1.64837,0.51283 3.25218,1.47571 4.72656,2.9043 1.47438,1.41028 2.70958,3.41498 3.68945,5.98828 0.96155,2.58246 1.4668,6.07202 1.4668,10.27539 0,3.11361 -0.35823,5.95161 -1.01758,8.48828 -0.64103,2.5092 -1.64884,4.71743 -2.94922,6.52149 -1.24545,1.76742 -2.83825,3.13011 -4.69726,4.11914 -1.88647,0.93408 -4.11203,1.44726 -6.59375,1.44726 -1.63922,0 -3.17774,-0.23852 -4.56055,-0.74219 -1.39196,-0.49451 -2.68219,-1.0988 -3.80859,-1.82226 -1.13555,-0.69598 -2.12576,-1.46353 -2.93164,-2.29688 -0.72345,-0.69598 -1.33705,-1.38448 -1.79493,-1.99804 v -28.06836 c 1.7308,-1.64838 3.69927,-2.96714 5.90625,-4.00196 2.381,-1.13325 5.00669,-1.7185 7.69532,-1.65429 z m 104.91211,0.002 c 1.84183,-0.002 3.6364,0.36188 5.08789,1.07617 1.48355,0.7143 2.71153,1.73173 3.6914,2.98633 1.0165,1.30039 1.81152,2.8206 2.29688,4.56055 0.45788,1.46523 0.68759,3.03131 0.80664,4.67968 h -25.95313 c 0.25642,-1.61174 0.7153,-3.07848 1.31055,-4.52539 0.78756,-1.7491 1.77653,-3.26918 3.05859,-4.58789 1.21797,-1.28206 2.6817,-2.33379 4.33008,-3.0664 1.63923,-0.75093 3.52926,-1.12076 5.3711,-1.12305 z M 631.88086,247.5452 c 2.65572,0.009 5.15447,0.23696 7.33398,0.6582 1.89564,0.34799 3.57128,0.70644 5.02735,1.10938 v 9.72461 c -0.40294,0.42125 -0.94222,0.87888 -1.60157,1.4375 -0.86997,0.76009 -1.92251,1.48479 -3.16796,2.22656 -1.21796,0.74177 -2.6561,1.41821 -4.21289,1.92188 -2.69235,0.89745 -6.07155,1.08213 -8.85547,0.23047 -1.12639,-0.3663 -2.16228,-0.90801 -2.95899,-1.64063 -0.80588,-0.72345 -1.46447,-1.66596 -1.95898,-2.7832 -0.4762,-1.13555 -0.72266,-2.51035 -0.72266,-4.04883 0,-3.04951 0.93396,-5.19116 2.79297,-6.62891 1.99637,-1.47439 4.78021,-2.20703 8.32422,-2.20703 z',
+];
+
+const wdCmdiWordmarkPaths = [
+  'M1255.06 69.7L1284.15 69.7Q1282.81 57.83 1277.65 48.64Q1272.48 39.45 1264.53 33.23Q1256.59 27.01 1246.54 23.75Q1236.49 20.5 1225.19 20.5Q1209.5 20.5 1196.96 26.05Q1184.42 31.6 1175.8 41.37Q1167.19 51.13 1162.59 64.24Q1158 77.36 1158 92.67Q1158 107.6 1162.59 120.52Q1167.19 133.45 1175.8 143.02Q1184.42 152.59 1196.96 158.04Q1209.5 163.5 1225.19 163.5Q1237.83 163.5 1248.36 159.67Q1258.88 155.84 1266.73 148.57Q1274.58 141.29 1279.37 130.96Q1284.15 120.62 1285.3 107.79L1256.2 107.79Q1254.48 121.58 1246.73 130Q1238.98 138.42 1225.19 138.42Q1215.05 138.42 1207.96 134.5Q1200.88 130.57 1196.48 124.06Q1192.07 117.56 1190.06 109.42Q1188.05 101.28 1188.05 92.67Q1188.05 83.67 1190.06 75.25Q1192.07 66.83 1196.48 60.22Q1200.88 53.62 1207.96 49.69Q1215.05 45.77 1225.19 45.77Q1230.74 45.77 1235.82 47.59Q1240.89 49.41 1244.91 52.66Q1248.93 55.91 1251.61 60.22Q1254.29 64.53 1255.06 69.7ZM1322.78 23.75L1322.78 160.44L1350.93 160.44L1350.93 64.53L1351.31 64.53L1384.81 160.44L1407.97 160.44L1441.47 63.57L1441.86 63.57L1441.86 160.44L1470 160.44L1470 23.75L1427.69 23.75L1397.44 117.75L1397.06 117.75L1365.09 23.75ZM1537.53 135.17L1537.53 49.02L1558.97 49.02Q1570.08 49.02 1577.64 52.18Q1585.2 55.34 1589.79 61.28Q1594.39 67.21 1596.4 75.54Q1598.41 83.86 1598.41 94.2Q1598.41 105.5 1595.54 113.34Q1592.67 121.19 1587.88 126.07Q1583.09 130.96 1576.97 133.06Q1570.84 135.17 1564.33 135.17ZM1507.48 23.75L1507.48 160.44L1566.44 160.44Q1582.14 160.44 1593.72 155.17Q1605.3 149.91 1613.05 140.72Q1620.81 131.53 1624.63 118.9Q1628.46 106.26 1628.46 91.33Q1628.46 74.29 1623.77 61.66Q1619.08 49.02 1610.76 40.6Q1602.43 32.18 1591.04 27.97Q1579.65 23.75 1566.44 23.75ZM1665.95 23.75L1665.95 160.44L1696 160.44L1696 23.75Z',
+  'M1187.43 194.58L1187.43 208.92L1158 208.92L1158 248.96L1165.87 248.96L1165.87 244.23L1187.43 244.23L1187.43 272L1195.55 272L1195.55 244.23L1217.18 244.23L1217.18 248.96L1225.06 248.96L1225.06 208.92L1195.55 208.92L1195.55 194.58L1187.43 194.58ZM1165.87 236.52L1165.87 216.63L1187.43 216.63L1187.43 236.52L1165.87 236.52ZM1195.55 236.52L1195.55 216.63L1217.18 216.63L1217.18 236.52L1195.55 236.52ZM1243.09 211.24L1243.09 218.37L1259.67 218.37L1259.67 228.57L1245.75 228.57L1245.75 235.53L1259.67 235.53L1259.67 247.05L1240.86 247.05L1240.86 254.18L1286.53 254.18L1286.53 247.05L1278.07 247.05L1282.55 245.06C1281.14 241.91 1279.48 239.09 1277.58 236.44L1271.36 238.43C1273.02 240.92 1274.59 243.74 1276.08 247.05L1267.63 247.05L1267.63 235.53L1281.55 235.53L1281.55 228.57L1267.63 228.57L1267.63 218.37L1284.12 218.37L1284.12 211.24L1243.09 211.24ZM1298.46 198.06L1228.84 198.06L1228.84 271.25L1236.79 271.25L1236.79 268.1L1290.51 268.1L1290.51 271.25L1298.46 271.25L1298.46 198.06ZM1236.79 260.73L1236.79 205.52L1290.51 205.52L1290.51 260.73L1236.79 260.73ZM1305.97 207.43C1309.37 207.1 1312.69 206.68 1316 206.27L1316 216.96L1304.07 216.96L1304.07 224.51L1315.09 224.51C1312.44 232.79 1308.13 240.17 1302.24 246.8L1305.64 255.34C1309.79 249.62 1313.27 243.32 1316 236.44L1316 271.09L1323.63 271.09L1323.63 235.11C1325.62 237.6 1328.02 240.75 1330.84 244.73L1332 242.99L1336.81 250.03C1344.77 247.88 1351.48 244.9 1356.95 241.17L1370.88 241.17C1368.39 245.89 1364.41 250.03 1359.11 253.52C1356.87 251.2 1354.46 248.96 1351.89 246.89L1346.34 250.86C1348.41 252.85 1350.48 254.93 1352.56 257.08C1346.59 259.9 1339.21 262.14 1330.59 263.88L1334.74 271.34C1359.52 265.2 1374.44 255.01 1379.5 240.67L1379.5 234.12L1364.91 234.12C1366.07 232.63 1367.15 231.14 1368.14 229.56L1360.93 226.41C1355.62 234.04 1346.01 239.51 1332.08 242.91L1335.23 238.1C1331.34 234.45 1327.44 231.14 1323.63 228.15L1323.63 224.51L1333.91 224.51L1333.91 216.96L1323.63 216.96L1323.63 204.94C1327.11 204.2 1330.51 203.37 1333.74 202.46L1331.01 195.08C1323.21 197.57 1314.35 199.22 1304.4 200.05L1305.97 207.43ZM1359.44 196.24L1351.65 194.58C1346.42 201.71 1340.21 207.18 1333.08 211.08L1338.38 217.46C1343.02 214.81 1347.25 211.57 1350.98 207.76L1365.98 207.76C1363.25 212.24 1359.52 216.05 1354.8 219.37C1353.63 217.21 1351.98 215.06 1349.82 212.74L1344.35 216.71C1345.76 218.04 1347.42 220.03 1349.24 222.68C1344.77 225 1339.54 226.91 1333.66 228.4L1337.64 234.2C1357.12 228.9 1369.22 219.95 1373.94 207.26L1373.94 200.8L1356.62 200.8C1357.61 199.31 1358.52 197.82 1359.44 196.24ZM1386.43 200.05L1386.43 207.6L1417.26 207.6L1417.26 200.05L1386.43 200.05ZM1383.36 222.43L1383.36 230.06L1393.97 230.06C1390.16 243.98 1387.17 252.52 1384.93 255.75C1384.6 256 1384.11 256.25 1383.28 256.42L1385.18 263.88C1395.3 262.05 1404.66 259.65 1413.36 256.67L1415.52 261.97L1422.32 258.49C1418.84 250.12 1415.19 242.41 1411.38 235.45L1404.74 238.68C1406.65 242.24 1408.56 246.06 1410.46 250.12C1404.91 252.19 1399.36 253.85 1393.89 255.01C1396.04 249.7 1398.61 241.41 1401.59 230.06L1420.24 230.06L1420.24 222.43L1383.36 222.43ZM1431.52 195.16L1431.52 211.24L1420.99 211.24L1420.99 218.87L1431.52 218.87L1431.52 219.61C1431.35 241.25 1426.21 256.91 1416.18 266.7L1422.07 271.92C1433.34 260.89 1439.06 243.49 1439.31 219.61L1439.31 218.87L1449.59 218.87C1449.42 240.92 1449.17 253.93 1448.68 257.83C1448.01 261.8 1445.94 263.79 1442.29 263.79C1440.14 263.79 1437.57 263.63 1434.58 263.38L1436.41 270.34C1439.72 270.51 1442.04 270.67 1443.37 270.67C1450.91 270.67 1455.14 267.52 1456.05 261.22C1456.8 254.93 1457.21 238.26 1457.21 211.24L1439.31 211.24L1439.31 195.16L1431.52 195.16ZM1471.6 196.16L1466.22 201.3C1471.93 205.61 1476.41 209.75 1479.56 213.65L1484.95 208.18C1481.3 204.2 1476.91 200.14 1471.6 196.16ZM1460.99 219.78L1460.99 227.32L1471.93 227.32L1471.93 257.49C1471.93 259.24 1471.19 260.73 1469.86 261.89L1472.85 269.02C1478.9 265.12 1484.62 260.64 1490 255.67L1487.85 247.38C1484.87 250.2 1482.13 252.69 1479.56 254.84L1479.56 219.78L1460.99 219.78ZM1490.58 229.64L1490.58 237.27L1495.31 237.27C1497.3 243.9 1501.19 249.95 1506.83 255.42C1500.86 259.4 1493.49 262.63 1484.7 265.2L1489.09 271.83C1498.54 269.02 1506.58 265.29 1513.05 260.64C1518.68 264.79 1525.56 268.6 1533.85 271.92L1538.08 265.12C1530.62 262.47 1524.15 259.32 1518.85 255.84C1524.4 250.53 1528.38 244.23 1530.79 236.86L1530.79 229.64L1490.58 229.64ZM1502.69 237.27L1522.83 237.27C1520.42 242.41 1516.94 246.97 1512.47 251.03C1507.83 246.89 1504.59 242.33 1502.69 237.27ZM1496.39 197.65L1496.39 208.34C1496.39 213.98 1492.82 218.37 1485.86 221.52L1491.08 227.57C1499.79 222.85 1504.18 216.13 1504.18 207.51L1504.18 205.03L1517.94 205.03L1517.94 216.8C1517.94 222.27 1520.84 225.09 1526.72 225.09L1536.09 225.09L1536.09 217.87L1528.8 217.87C1526.72 217.87 1525.73 216.88 1525.73 215.06L1525.73 197.65L1496.39 197.65ZM1567.89 219.12L1567.89 226.91L1589.6 226.91L1589.6 271.59L1597.73 271.59L1597.73 226.91L1618.28 226.91L1618.28 219.12L1597.73 219.12L1597.73 194.83L1589.6 194.83L1589.6 219.12L1567.89 219.12ZM1552.8 195.58L1547.33 200.97C1553.22 205.28 1557.77 209.42 1561.09 213.32L1566.48 207.84C1562.75 203.7 1558.19 199.64 1552.8 195.58ZM1541.86 219.61L1541.86 227.16L1553.46 227.16L1553.46 257.66C1553.46 259.32 1552.72 260.73 1551.31 261.89L1554.29 268.93C1560.34 265.04 1566.06 260.56 1571.37 255.59L1569.3 247.55C1566.4 250.28 1563.66 252.77 1561.01 254.93L1561.01 219.61L1541.86 219.61ZM1693.93 201.71L1675.11 201.71C1674.28 199.06 1673.45 196.66 1672.54 194.5L1664.42 195.83C1665.41 197.65 1666.24 199.56 1667.07 201.71L1649 201.71L1649 219.7L1655.72 219.7L1655.72 224.59L1687.38 224.59L1687.38 219.7L1693.93 219.7L1693.93 201.71ZM1656.63 217.54L1656.63 209.17L1686.39 209.17L1686.39 217.54L1656.63 217.54ZM1649.42 232.21L1649.42 239.67L1659.86 239.67C1659.36 246.39 1658.2 251.36 1656.38 254.59C1654.06 258.49 1650.25 261.89 1644.94 264.71L1650 271.17C1656.3 267.52 1660.77 263.21 1663.43 258.24C1665.58 254.18 1666.91 247.96 1667.57 239.67L1673.62 239.67L1673.62 261.8C1673.62 264.13 1674.28 266.11 1675.61 267.77C1676.77 269.35 1678.51 270.18 1680.91 270.18L1687.55 270.18C1690.36 270.09 1692.27 269.43 1693.43 268.19C1694.51 266.78 1695.34 262.22 1696 254.59L1688.87 252.11C1688.62 258.24 1688.21 261.64 1687.63 262.3C1687.21 262.8 1686.63 263.13 1685.97 263.13L1683.4 263.13C1682.07 263.13 1681.41 262.05 1681.41 259.98L1681.41 239.67L1694.59 239.67L1694.59 232.21L1649.42 232.21ZM1622.06 197.73L1622.06 271.5L1629.69 271.5L1629.69 205.11L1639.39 205.11C1637.56 211.74 1634.99 219.28 1631.76 227.57C1636.65 234.53 1639.14 240.75 1639.14 246.3C1639.14 247.8 1638.81 248.79 1638.23 249.45C1637.56 249.95 1636.24 250.37 1634.41 250.53C1633.25 250.53 1631.76 250.37 1630.1 250.03L1632.67 258.07C1638.31 257.99 1642.21 256.91 1644.44 254.76C1645.94 253.02 1646.76 250.2 1646.76 246.3C1646.43 240.59 1643.95 233.95 1639.39 226.41C1642.37 218.54 1644.94 210.99 1647.1 203.87L1647.1 197.73L1622.06 197.73Z',
+];
+
+function wdBrandSvgEl(doc, tag, attrs = {}) {
+  const node = doc.createElementNS(wdBrandSvgNs, tag);
+  for (const [key, val] of Object.entries(attrs)) {
+    node.setAttribute(key, String(val));
+  }
+  return node;
+}
+
+function createCmdiLogo(doc, className = 'brand-cmdi-logo') {
+  const svg = wdBrandSvgEl(doc, 'svg', {
+    viewBox: '0 0 1700 309',
+    role: 'img',
+    'aria-label': '中国移动设计院 CMDI',
+    class: className,
+    'data-cmdi-logo': '',
+  });
+  const title = wdBrandSvgEl(doc, 'title');
+  title.textContent = '中国移动设计院 CMDI';
+  svg.append(title);
+
+  const emblem = wdBrandSvgEl(doc, 'g', { 'data-brand-part': 'cm-emblem' });
+  for (const item of wdCmdiEmblemPaths) {
+    emblem.append(wdBrandSvgEl(doc, 'path', item));
+  }
+  svg.append(emblem);
+
+  const cmWordmark = wdBrandSvgEl(doc, 'g', {
+    'data-brand-part': 'cm-wordmark',
+    fill: 'var(--cmdi-blue)',
+  });
+  for (const d of wdCmdiCmWordmarkPaths) {
+    cmWordmark.append(wdBrandSvgEl(doc, 'path', { d }));
+  }
+  svg.append(cmWordmark);
+
+  svg.append(wdBrandSvgEl(doc, 'rect', {
+    x: '1076',
+    y: '18',
+    width: '7',
+    height: '258',
+    rx: '1.5',
+    fill: 'var(--cmdi-blue)',
+    opacity: '0.62',
+  }));
+
+  const cmdiWordmark = wdBrandSvgEl(doc, 'g', {
+    'data-brand-part': 'cmdi-wordmark',
+    fill: 'var(--cmdi-blue)',
+    'fill-rule': 'nonzero',
+  });
+  for (const d of wdCmdiWordmarkPaths) {
+    cmdiWordmark.append(wdBrandSvgEl(doc, 'path', { d }));
+  }
+  svg.append(cmdiWordmark);
+
+  return svg;
+}
+
+
 
 
 
@@ -12142,9 +12184,9 @@ function createPanel(win, controller, version, knowledge = null) {
   const element = (tag, text = '', parent = root) => { const node = document.createElement(tag); node.textContent = text; parent.append(node); return node; };
   element('style', [
     '/* Hallmark · checked: 2026-11-30 · genre: editorial (inferred) · shape: app screen · modes: light+dark · built: the project · redesign: polish · v2.0.0 */',
-    ':host{all:initial;color-scheme:light;--bg:#FAF8F4;--surface:#F2EFE8;--surface-2:#EAE5DB;--surface-hover:#E3DDD1;--border:#E3DDD2;--border-strong:#C9BFB0;--text:#1C1B19;--text-2:#4A453E;--text-3:#5D574E;--accent:#1E3A5F;--accent-hover:#152B47;--accent-ink:#FAF8F4;--accent-soft:#E9EEF4;--accent-border:rgba(30,58,95,.28);--accent-text:#1E3A5F;--select-bg:#F4EFE1;--select-border:#DFD5BC;--success:#246340;--success-soft:#EDF5F0;--success-border:rgba(36,99,64,.26);--warn:#A83A27;--warn-solid:#A83A27;--warn-ink:#FAF8F4;--warn-soft:#FBF1EE;--warn-border:#E8CEC6;--danger:#A83A27;--danger-solid:#A83A27;--danger-hover:#8C2E1E;--danger-ink:#FAF8F4;--danger-soft:#FBF1EE;--danger-border:#E8CEC6;--disabled-bg:#F2EFE8;--disabled-text:#787268;--disabled-border:#DDD6CA;--tip-bg:#1C1B19;--tip-text:#FAF8F4;--tip-border:rgba(250,248,244,.16);--tip-shadow:0 6px 16px rgba(28,27,25,.24);--backdrop:rgba(16,18,22,.56);--hover-tint:rgba(28,27,25,.05);--mark:#EFE0AE;--mark-text:#1C1B19;--cache:#5D574E;--cache-soft:#EAE5DB;--ring:#1E3A5F;--skeleton-base:#EAE5DB;--skeleton-shine:#F6F3EC;--space-3xs:2px;--space-2xs:4px;--space-xs:8px;--space-sm:12px;--space-md:16px;--space-lg:20px;--space-xl:24px;--dur-micro:120ms;--dur-short:200ms;--ease-out:cubic-bezier(.22,1,.36,1);--ease-in:cubic-bezier(.4,0,1,1);--radius-xs:2px;--radius-sm:3px;--radius-md:4px;--radius-lg:4px;--shadow-panel:0 8px 18px rgba(28,27,25,.14),0 1px 4px rgba(28,27,25,.08);--shadow-modal:0 12px 22px rgba(10,12,16,.32),0 2px 8px rgba(10,12,16,.14);--map-root-bg:#1E3A5F;--map-root-text:#FAF8F4;--map-branch-bg:#F2EFE8;--map-branch-border:#B8AEA0;--map-node-bg:#FAF8F4;--map-node-border:#D5CEC2;--map-text:#1C1B19;--map-link:#1E3A5F;--map-edge:#B8AEA0;--serif:"Songti SC","Noto Serif SC","Source Han Serif CN","STSong",Georgia,serif;--sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Monaco,monospace;color:var(--text);font:13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}',
-    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])){color-scheme:dark;--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-ink:#FAF8F4;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-solid:#B23F2B;--warn-ink:#FAF8F4;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-solid:#B23F2B;--danger-hover:#983423;--danger-ink:#FAF8F4;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--disabled-bg:#1F1D1A;--disabled-text:#9E968A;--disabled-border:rgba(236,232,223,.18);--tip-bg:#2E2B26;--tip-text:#FAF8F4;--tip-border:rgba(236,232,223,.26);--tip-shadow:0 8px 18px rgba(0,0,0,.48);--backdrop:rgba(8,9,11,.72);--hover-tint:rgba(236,232,223,.08);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:#9AC0E6;--skeleton-base:#26231F;--skeleton-shine:#312D28;--shadow-panel:0 10px 20px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.28);--shadow-modal:0 14px 22px rgba(0,0,0,.58),0 2px 8px rgba(0,0,0,.34);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}}',
-    ':host([data-theme="dark"]){color-scheme:dark;--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-ink:#FAF8F4;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-solid:#B23F2B;--warn-ink:#FAF8F4;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-solid:#B23F2B;--danger-hover:#983423;--danger-ink:#FAF8F4;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--disabled-bg:#1F1D1A;--disabled-text:#9E968A;--disabled-border:rgba(236,232,223,.18);--tip-bg:#2E2B26;--tip-text:#FAF8F4;--tip-border:rgba(236,232,223,.26);--tip-shadow:0 8px 18px rgba(0,0,0,.48);--backdrop:rgba(8,9,11,.72);--hover-tint:rgba(236,232,223,.08);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:#9AC0E6;--skeleton-base:#26231F;--skeleton-shine:#312D28;--shadow-panel:0 10px 20px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.28);--shadow-modal:0 14px 22px rgba(0,0,0,.58),0 2px 8px rgba(0,0,0,.34);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}',
+    ':host{all:initial;color-scheme:light;--bg:#FAF8F4;--surface:#F2EFE8;--surface-2:#EAE5DB;--surface-hover:#E3DDD1;--border:#E3DDD2;--border-strong:#C9BFB0;--text:#1C1B19;--text-2:#4A453E;--text-3:#5D574E;--accent:#1E3A5F;--accent-hover:#152B47;--accent-ink:#FAF8F4;--accent-soft:#E9EEF4;--accent-border:rgba(30,58,95,.28);--accent-text:#1E3A5F;--cmdi-green:#8EC320;--cmdi-blue:#0086D0;--select-bg:#F4EFE1;--select-border:#DFD5BC;--success:#246340;--success-soft:#EDF5F0;--success-border:rgba(36,99,64,.26);--warn:#A83A27;--warn-solid:#A83A27;--warn-ink:#FAF8F4;--warn-soft:#FBF1EE;--warn-border:#E8CEC6;--danger:#A83A27;--danger-solid:#A83A27;--danger-hover:#8C2E1E;--danger-ink:#FAF8F4;--danger-soft:#FBF1EE;--danger-border:#E8CEC6;--disabled-bg:#F2EFE8;--disabled-text:#787268;--disabled-border:#DDD6CA;--tip-bg:#1C1B19;--tip-text:#FAF8F4;--tip-border:rgba(250,248,244,.16);--tip-shadow:0 6px 16px rgba(28,27,25,.24);--backdrop:rgba(16,18,22,.56);--hover-tint:rgba(28,27,25,.05);--mark:#EFE0AE;--mark-text:#1C1B19;--cache:#5D574E;--cache-soft:#EAE5DB;--ring:#1E3A5F;--skeleton-base:#EAE5DB;--skeleton-shine:#F6F3EC;--space-3xs:2px;--space-2xs:4px;--space-xs:8px;--space-sm:12px;--space-md:16px;--space-lg:20px;--space-xl:24px;--dur-micro:120ms;--dur-short:200ms;--ease-out:cubic-bezier(.22,1,.36,1);--ease-in:cubic-bezier(.4,0,1,1);--radius-xs:2px;--radius-sm:3px;--radius-md:4px;--radius-lg:4px;--shadow-panel:0 8px 18px rgba(28,27,25,.14),0 1px 4px rgba(28,27,25,.08);--shadow-modal:0 12px 22px rgba(10,12,16,.32),0 2px 8px rgba(10,12,16,.14);--map-root-bg:#1E3A5F;--map-root-text:#FAF8F4;--map-branch-bg:#F2EFE8;--map-branch-border:#B8AEA0;--map-node-bg:#FAF8F4;--map-node-border:#D5CEC2;--map-text:#1C1B19;--map-link:#1E3A5F;--map-edge:#B8AEA0;--serif:"Songti SC","Noto Serif SC","Source Han Serif CN","STSong",Georgia,serif;--sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Monaco,monospace;color:var(--text);font:13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}',
+    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])){color-scheme:dark;--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-ink:#FAF8F4;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--cmdi-green:#9FD43B;--cmdi-blue:#4BB4F5;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-solid:#B23F2B;--warn-ink:#FAF8F4;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-solid:#B23F2B;--danger-hover:#983423;--danger-ink:#FAF8F4;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--disabled-bg:#1F1D1A;--disabled-text:#9E968A;--disabled-border:rgba(236,232,223,.18);--tip-bg:#2E2B26;--tip-text:#FAF8F4;--tip-border:rgba(236,232,223,.26);--tip-shadow:0 8px 18px rgba(0,0,0,.48);--backdrop:rgba(8,9,11,.72);--hover-tint:rgba(236,232,223,.08);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:#9AC0E6;--skeleton-base:#26231F;--skeleton-shine:#312D28;--shadow-panel:0 10px 20px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.28);--shadow-modal:0 14px 22px rgba(0,0,0,.58),0 2px 8px rgba(0,0,0,.34);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}}',
+    ':host([data-theme="dark"]){color-scheme:dark;--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-ink:#FAF8F4;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--cmdi-green:#9FD43B;--cmdi-blue:#4BB4F5;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-solid:#B23F2B;--warn-ink:#FAF8F4;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-solid:#B23F2B;--danger-hover:#983423;--danger-ink:#FAF8F4;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--disabled-bg:#1F1D1A;--disabled-text:#9E968A;--disabled-border:rgba(236,232,223,.18);--tip-bg:#2E2B26;--tip-text:#FAF8F4;--tip-border:rgba(236,232,223,.26);--tip-shadow:0 8px 18px rgba(0,0,0,.48);--backdrop:rgba(8,9,11,.72);--hover-tint:rgba(236,232,223,.08);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:#9AC0E6;--skeleton-base:#26231F;--skeleton-shine:#312D28;--shadow-panel:0 10px 20px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.28);--shadow-modal:0 14px 22px rgba(0,0,0,.58),0 2px 8px rgba(0,0,0,.34);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}',
     '*{box-sizing:border-box}[hidden]{display:none!important}::selection{background:var(--mark);color:var(--mark-text)}button,input,select{font:inherit;caret-color:var(--accent-text)}',
     '@keyframes wdSheetIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}',
     '@keyframes wdMarginFade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}',
@@ -12163,9 +12205,10 @@ function createPanel(win, controller, version, knowledge = null) {
     'button.danger-confirm{background:var(--danger-solid);color:var(--danger-ink);border-color:var(--danger-solid)}button.danger-confirm:hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}button.danger-confirm:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
     'button.ghost{background:transparent;border-color:transparent;color:var(--text-2)}button.ghost:hover:not(:disabled){background:var(--surface);color:var(--text)}button.ghost:disabled{background:transparent;color:var(--disabled-text);border-color:transparent;cursor:not-allowed}',
     'section{width:360px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;max-height:calc(100dvh - 32px);background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-panel);overflow:hidden}',
+    'section:not([data-collapsed="true"]){height:min(640px,calc(100dvh - 32px))}section[data-collapsed="true"]{height:auto}',
     'header{flex-shrink:0;padding:var(--space-sm) var(--space-md) var(--space-xs);background:var(--bg);color:var(--text);border-bottom:1px solid var(--border)}',
     'section[data-collapsed="true"] header{border-bottom:0;padding-bottom:var(--space-sm)}',
-    'header strong{font-family:var(--serif);font-size:14.5px;font-weight:700;letter-spacing:-0.01em;color:var(--text)}.brand-wrap{display:flex;align-items:center;gap:var(--space-xs)}.brand-dot{width:7px;height:7px;border-radius:999px;background:var(--text-3);flex-shrink:0;transition:background var(--dur-short) var(--ease-out)}',
+    'header strong{font-family:var(--serif);font-size:14.5px;font-weight:700;letter-spacing:-0.01em;color:var(--text);white-space:nowrap}.brand-wrap{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden}.brand-cmdi-logo{height:18px;width:auto;aspect-ratio:1700/309;display:block;flex-shrink:0}.brand-sep{width:1px;height:14px;background:var(--border-strong);flex-shrink:0}.brand-dot{width:7px;height:7px;border-radius:999px;background:var(--text-3);flex-shrink:0;transition:background var(--dur-short) var(--ease-out)}.headline>.row{flex-shrink:0}',
     'section[data-status="running"] .brand-dot{background:var(--success)}section[data-status="attention"] .brand-dot{background:var(--warn)}',
     '.panel-nav{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);padding:0 var(--space-md);background:var(--surface);color:var(--text);border-bottom:1px solid var(--border)}',
     '.panel-tabs{display:flex;align-items:center;gap:var(--space-md);width:100%}',
@@ -12264,18 +12307,6 @@ function createPanel(win, controller, version, knowledge = null) {
     '.ai-field-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap}',
     '.ai-field-label{font-size:12px;font-weight:500;color:var(--text-2);margin:0;display:inline-flex;align-items:center;gap:var(--space-2xs)}',
     '.ai-proto-chip{font-size:11.5px;font-weight:500;color:var(--text-3)}',
-    '.ai-req-tag{font-size:11px;font-weight:600;color:var(--warn)}',
-    '.ai-cors-card{padding:var(--space-3xs) 0;border:0;background:transparent;display:flex;flex-direction:column;gap:var(--space-3xs);margin-top:var(--space-3xs)}',
-    '.ai-cors-card[data-cors="relay-needed"],.ai-cors-card[data-cors="proxy-or-relay"]{padding:var(--space-2xs) 0 var(--space-2xs) var(--space-xs);border-left:2px solid var(--warn)}',
-    '.ai-cors-card[data-cors="custom"],.ai-cors-card[data-cors="local"]{padding:var(--space-2xs) 0 var(--space-2xs) var(--space-xs);border-left:2px solid var(--border-strong)}',
-    '.ai-cors-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap}',
-    '.ai-cors-badge{font-size:11.5px;font-weight:500;color:var(--text-3)}',
-    '.ai-cors-card[data-cors="direct"] .ai-cors-badge{color:var(--text-3)}',
-    '.ai-cors-card[data-cors="relay-needed"] .ai-cors-badge,.ai-cors-card[data-cors="proxy-or-relay"] .ai-cors-badge{color:var(--warn);font-weight:600}',
-    '.ai-cors-card[data-cors="custom"] .ai-cors-badge,.ai-cors-card[data-cors="local"] .ai-cors-badge{color:var(--text-2)}',
-    '.ai-cors-endpoint{display:none}',
-    '.ai-note{display:block;margin:0;font-size:11.5px;line-height:1.45;color:var(--text-3)}',
-    '.ai-cors-card[data-cors="direct"] .ai-note{display:none}',
     '.ai-key-box{display:flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);transition:border-color var(--dur-micro) var(--ease-out);overflow:hidden}',
     '.ai-key-box:hover{border-color:var(--accent)}',
     '.ai-key-box:focus-within{border-color:var(--accent);outline:2px solid var(--ring);outline-offset:-2px}',
@@ -12304,13 +12335,13 @@ function createPanel(win, controller, version, knowledge = null) {
     '.ai-model-search-bar{display:flex;align-items:center;gap:var(--space-xs);padding:var(--space-xs);border-bottom:1px solid var(--border);background:var(--surface)}',
     '.ai-model-search-bar input{flex:1;min-width:0;min-height:26px;padding:var(--space-2xs) var(--space-xs);font-size:12px}',
     '.ai-model-count{font-size:11px;color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}',
-    '.ai-model-list{max-height:176px;overflow-y:auto;padding:var(--space-2xs);display:flex;flex-direction:column;gap:var(--space-3xs);overscroll-behavior:contain}',
-    '.ai-model-option{width:100%;min-height:28px;padding:var(--space-2xs) var(--space-xs);border:1px solid transparent;border-radius:var(--radius-xs);background:transparent;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);text-align:left;font-weight:400}',
+    '.ai-model-list{max-height:224px;overflow-y:auto;padding:var(--space-2xs);display:flex;flex-direction:column;gap:var(--space-2xs);overscroll-behavior:contain}',
+    '.ai-model-option{width:100%;height:auto;min-height:38px;flex-shrink:0;padding:6px var(--space-xs);border:1px solid transparent;border-radius:var(--radius-xs);background:transparent;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);text-align:left;font-weight:400;line-height:1.35;white-space:normal}',
     '.ai-model-option:hover:not(:disabled),.ai-model-option[data-focused="true"]{background:var(--surface);border-color:var(--border)}',
     '.ai-model-option[aria-selected="true"]{background:var(--select-bg);border-color:var(--select-border);color:var(--accent-text)}',
-    '.ai-model-opt-main{display:flex;flex-direction:column;gap:var(--space-3xs);min-width:0;flex:1}',
-    '.ai-model-opt-id{font-family:var(--mono);font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-    '.ai-model-opt-sub{font-size:11px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.ai-model-opt-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;line-height:1.3}',
+    '.ai-model-opt-id{font-family:var(--mono);font-size:12px;font-weight:500;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.ai-model-opt-sub{font-size:11px;line-height:1.25;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.ai-model-opt-tag{font-size:11px;padding:0 var(--space-2xs);border-radius:var(--radius-xs);background:var(--surface);border:1px solid var(--border);color:var(--text-3);flex-shrink:0}',
     '.ai-model-opt-check{font-size:12px;font-weight:700;color:var(--accent-text);flex-shrink:0}',
     '.ai-model-empty{padding:var(--space-sm) var(--space-xs);text-align:center;font-size:12px;color:var(--text-3);display:flex;flex-direction:column;gap:var(--space-xs);align-items:center}',
@@ -12344,7 +12375,7 @@ function createPanel(win, controller, version, knowledge = null) {
     '.kg-backdrop{position:fixed;inset:0;z-index:2147483646;background:var(--backdrop);display:flex;align-items:center;justify-content:center;padding:var(--space-lg)}',
     '.kg-dialog{position:relative;width:min(1120px,94vw);max-width:100%;height:min(760px,88dvh);display:flex;flex-direction:column;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-modal);overflow:hidden;animation:wdSheetIn var(--dur-short) var(--ease-out)}',
     '.kg-head{flex-shrink:0;padding:var(--space-md) var(--space-xl) 0;background:var(--bg);color:var(--text);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:var(--space-xs)}',
-    '.kg-head-top{display:flex;align-items:center;justify-content:space-between;gap:var(--space-md)}',
+    '.kg-head-top{display:flex;align-items:center;justify-content:space-between;gap:var(--space-md)}.kg-cmdi-logo{height:22px;width:auto;aspect-ratio:1700/309;display:block;flex-shrink:0}.kg-brand-sep{height:18px}',
     '.kg-title-wrap{display:flex;align-items:baseline;gap:var(--space-xs);min-width:0;flex:1;flex-wrap:wrap}',
     '.kg-title-wrap h2{margin:0;font-family:var(--serif);font-size:19px;font-weight:700;color:var(--text);line-height:1.3;white-space:normal;text-wrap:balance;overflow-wrap:break-word;min-width:0}',
     '.kg-head-controls{display:flex;align-items:center;gap:var(--space-xs);flex-shrink:0}',
@@ -12405,7 +12436,8 @@ function createPanel(win, controller, version, knowledge = null) {
     '.kg-card{border:0;border-top:1px solid var(--border);border-radius:0;padding:var(--space-md) 0 var(--space-2xs);background:transparent;box-shadow:none}.kg-card:first-child,.kg-source-callout+.kg-card{border-top:0;padding-top:0}',
     '.kg-card-course{border-top:0;padding-top:0}',
     '.kg-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-sm);padding-bottom:var(--space-xs);border-bottom:1px solid var(--border);margin-bottom:var(--space-sm)}',
-    '.kg-card-head h3{margin:0;font-family:var(--serif);font-size:16.5px;font-weight:700;color:var(--text);letter-spacing:-0.01em;line-height:1.35;text-wrap:balance;overflow-wrap:break-word;min-width:0}',
+    '.kg-card-head h3{flex:1;margin:0;font-family:var(--serif);font-size:16.5px;font-weight:700;color:var(--text);letter-spacing:-0.01em;line-height:1.35;text-wrap:balance;overflow-wrap:break-word;min-width:0}',
+    '[data-kg-quiz-item] .kg-card-head h3{text-wrap:wrap;font-size:15px;line-height:1.55}',
     '.kg-card-head-right{display:inline-flex;align-items:center;gap:var(--space-sm);flex-shrink:0;flex-wrap:wrap;font-size:12px;color:var(--text-3)}',
     '.kg-sec-fallback-note{margin:0 0 var(--space-sm);padding:var(--space-xs) var(--space-sm);border-left:2px solid var(--warn);background:var(--warn-soft);color:var(--warn);font-size:12px;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap}',
     '.kg-one-line{margin:0 0 var(--space-sm);padding:0;border:0;background:transparent;font-size:14px;color:var(--text);font-weight:400;line-height:1.72;white-space:normal;overflow-wrap:break-word}',
@@ -12514,9 +12546,9 @@ function createPanel(win, controller, version, knowledge = null) {
     '.wd-toast-actions{display:inline-flex;align-items:center;gap:var(--space-2xs);flex-shrink:0}',
     '.ai-storage-warn{font-size:12px;line-height:1.5;color:var(--warn);background:var(--warn-soft);border-left:2px solid var(--warn);padding:var(--space-xs) var(--space-sm);margin:0 0 var(--space-xs)}',
     '@media (max-width:860px){.kg-backdrop{padding:var(--space-xs)}.kg-dialog{width:100%;height:min(94dvh,880px)}.kg-head{padding:var(--space-sm) var(--space-md) 0}.kg-head-top,.kg-head-row2{gap:var(--space-xs)}.kg-tabs{gap:var(--space-sm);max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}.kg-tabs::-webkit-scrollbar{display:none}.kg-tabs button{margin-bottom:0}.kg-banner{padding:var(--space-xs) var(--space-md)}.kg-workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.25fr) minmax(220px,.75fr)}.kg-body{border-right:0;border-bottom:1px solid var(--border)}.kg-scroll{padding:var(--space-md)}.kg-source-callout{margin:calc(-1 * var(--space-md)) calc(-1 * var(--space-md)) 0;padding:var(--space-xs) var(--space-md)}.kg-margin-evidence{max-height:46%;padding:var(--space-sm) var(--space-md)}.kg-qa-bar{padding:var(--space-xs) var(--space-md) var(--space-2xs)}.kg-qa-thread{padding:var(--space-2xs) var(--space-md) var(--space-xs)}.kg-qa-input-row{padding:var(--space-xs) var(--space-md)}.kg-sec-picker{min-width:120px;max-width:180px}}',
-    '@media (max-width:540px){.kg-backdrop{padding:0}.kg-dialog{height:100dvh;border-radius:0;border:0}.kg-head-top{flex-wrap:wrap}.kg-title-wrap h2{font-size:16px}.kg-head-controls{margin-left:auto}.kg-kp-text{min-width:0}.kg-margin-label-row{flex-wrap:wrap}.kg-qa-bar-sub{flex-wrap:wrap}}',
+    '@media (max-width:540px){.kg-backdrop{padding:0}.kg-dialog{height:100dvh;border-radius:0;border:0}.kg-head-top{flex-wrap:wrap}.kg-cmdi-logo{height:18px}.kg-title-wrap h2{font-size:16px}.kg-head-controls{margin-left:auto}.kg-kp-text{min-width:0}.kg-margin-label-row{flex-wrap:wrap}.kg-qa-bar-sub{flex-wrap:wrap}}',
   ].join(''));
-  const shell = element('section'); shell.setAttribute('aria-label', '网大助手');
+  const shell = element('section'); shell.setAttribute('aria-label', '网大助手'); shell.dataset.collapsed = 'true';
   element('style', [
     '.task-head{display:flex;align-items:flex-start;gap:var(--space-xs)}.task-head h3{flex:1;min-width:0}.sort-actions{display:flex;gap:var(--space-2xs);flex-shrink:0;opacity:.62;transition:opacity var(--dur-micro) var(--ease-out)}article:hover .sort-actions,article:focus-within .sort-actions{opacity:1}.sort-actions button{min-width:24px;min-height:24px;padding:var(--space-3xs) var(--space-2xs);font-size:11px;line-height:1;border-radius:var(--radius-xs);border-color:var(--border);color:var(--text-2)}.sort-handle{cursor:grab}.sort-handle:active{cursor:grabbing}article[data-drop=before]{border-top:2px solid var(--accent)}article[data-drop=after]{border-bottom:2px solid var(--accent)}article[data-dragging]{opacity:.55}',
     '.filter-input{margin:0}',
@@ -12529,6 +12561,8 @@ function createPanel(win, controller, version, knowledge = null) {
   const header = element('header', '', shell);
   const headline = element('div', '', header); headline.className = 'headline';
   const title = element('div', '', headline); title.className = 'brand-wrap';
+  title.append(createCmdiLogo(document, 'brand-cmdi-logo'));
+  const brandSep = element('span', '', title); brandSep.className = 'brand-sep'; brandSep.setAttribute('aria-hidden', 'true');
   element('span', '', title).className = 'brand-dot';
   element('strong', '网大助手', title);
   const headerButtons = element('div', '', headline); headerButtons.className = 'row';
@@ -12717,7 +12751,7 @@ function createPanel(win, controller, version, knowledge = null) {
   guidesFilter.addEventListener('input', () => renderGuidesPane());
   const guidesList = element('div', '', guidesPane); guidesList.className = 'guides-list'; guidesList.dataset.guidesList = '';
 
-  // Tab 3 Pane: AI 配置 (独立一屏，默认只显 4 项，Base URL 与请求通道收进高级选项)
+  // Tab 3 Pane: AI 配置 (独立一屏，直填 Base URL、API Key 与模型；接口协议与请求通道收进高级选项)
   const aiPane = element('div', '', body); aiPane.className = 'panel-pane'; aiPane.dataset.panelPane = 'ai'; aiPane.hidden = true;
 
   // Tab 4 Pane: 设置 (外观主题 + 诊断与版本)
@@ -12773,20 +12807,14 @@ function createPanel(win, controller, version, knowledge = null) {
 
   const aiFormStack = element('div', '', aiGroup); aiFormStack.className = 'ai-form-stack';
 
-  // 1. Provider selector + CORS direct-connection card
-  const aiProviderField = element('div', '', aiFormStack); aiProviderField.className = 'ai-field';
-  const aiProviderHead = element('div', '', aiProviderField); aiProviderHead.className = 'ai-field-head';
-  const aiProviderLabel = element('label', '服务商 (Provider)', aiProviderHead); aiProviderLabel.className = 'ai-field-label';
-  const aiProtoChip = element('span', 'OpenAI 兼容', aiProviderHead); aiProtoChip.className = 'ai-proto-chip'; aiProtoChip.dataset.aiProtoChip = '';
-  const aiProvider = element('select', '', aiProviderField); aiProvider.name = 'ai-provider'; aiProvider.id = 'wd-ai-provider'; aiProviderLabel.htmlFor = aiProvider.id;
-  for (const preset of (kg.providers || WD_AI_PROVIDERS)) {
-    const opt = element('option', preset.label, aiProvider); opt.value = preset.id;
-  }
-  const aiCorsCard = element('div', '', aiProviderField); aiCorsCard.className = 'ai-cors-card'; aiCorsCard.dataset.aiCorsCard = ''; aiCorsCard.dataset.cors = 'direct';
-  const aiCorsHead = element('div', '', aiCorsCard); aiCorsHead.className = 'ai-cors-head';
-  const aiCorsBadge = element('span', '', aiCorsHead); aiCorsBadge.className = 'ai-cors-badge'; aiCorsBadge.dataset.aiCorsBadge = '';
-  const aiCorsEndpoint = element('span', '', aiCorsHead); aiCorsEndpoint.className = 'ai-cors-endpoint';
-  const aiProviderNote = element('small', '', aiCorsCard); aiProviderNote.className = 'ai-note'; aiProviderNote.dataset.aiProviderNote = '';
+  // 1. Base URL (top-level direct input + auto-detected protocol chip)
+  const aiBaseUrlField = element('div', '', aiFormStack); aiBaseUrlField.className = 'ai-field';
+  const aiBaseUrlHead = element('div', '', aiBaseUrlField); aiBaseUrlHead.className = 'ai-field-head';
+  const aiBaseUrlLabel = element('label', 'Base URL', aiBaseUrlHead); aiBaseUrlLabel.className = 'ai-field-label';
+  const aiProtoChip = element('span', 'OpenAI 兼容', aiBaseUrlHead); aiProtoChip.className = 'ai-proto-chip'; aiProtoChip.dataset.aiProtoChip = '';
+  const aiBaseUrl = element('input', '', aiBaseUrlField); aiBaseUrl.type = 'text'; aiBaseUrl.className = 'ai-url-input'; aiBaseUrl.name = 'ai-base-url'; aiBaseUrl.id = 'wd-ai-base-url'; aiBaseUrlLabel.htmlFor = aiBaseUrl.id;
+  aiBaseUrl.autocomplete = 'off'; aiBaseUrl.spellcheck = false; aiBaseUrl.placeholder = 'https://api.openai.com/v1（支持任意 OpenAI 兼容或中转地址）';
+  const aiBaseUrlError = element('p', '', aiBaseUrlField); aiBaseUrlError.className = 'ai-field-error'; aiBaseUrlError.id = 'wd-ai-base-url-error'; aiBaseUrlError.dataset.aiBaseUrlError = ''; aiBaseUrlError.hidden = true;
 
   // 2. API Key (integrated password box + pure-CSS eye visibility toggle)
   const aiKeyField = element('div', '', aiFormStack); aiKeyField.className = 'ai-field';
@@ -12794,7 +12822,7 @@ function createPanel(win, controller, version, knowledge = null) {
   const aiKeyLabel = element('label', 'API Key', aiKeyHead); aiKeyLabel.className = 'ai-field-label';
   const aiKeyBox = element('div', '', aiKeyField); aiKeyBox.className = 'ai-key-box';
   const aiApiKey = element('input', '', aiKeyBox); aiApiKey.type = 'password'; aiApiKey.name = 'ai-api-key'; aiApiKey.id = 'wd-ai-api-key'; aiKeyLabel.htmlFor = aiApiKey.id;
-  aiApiKey.autocomplete = 'off'; aiApiKey.spellcheck = false; aiApiKey.placeholder = '输入对应服务商的 API Key（留空为零 AI 档）';
+  aiApiKey.autocomplete = 'off'; aiApiKey.spellcheck = false; aiApiKey.placeholder = '输入 API Key（留空为零 AI 本地摘要档）';
   const aiToggleKey = element('button', '', aiKeyBox);
   aiToggleKey.type = 'button';
   aiToggleKey.className = 'ai-icon-btn';
@@ -12866,18 +12894,21 @@ function createPanel(win, controller, version, knowledge = null) {
   element('span', '学完课程后自动生成 AI 精读', aiAutoGenLabel);
   element('small', '默认关闭（学习时仅静默保存原字幕与本地讲义，0 token）；开启后消耗上方模型额度。', aiAutoGenBox).className = 'muted';
 
-  // 5. Advanced Fold (Base URL + Transport — auto-opens on custom provider or URL error)
+  // 5. Advanced Fold (Protocol override + Transport)
   const aiAdvanced = element('details', '', aiFormStack); aiAdvanced.className = 'ai-advanced'; aiAdvanced.dataset.aiAdvanced = '';
-  element('summary', '高级选项 · Base URL 与请求通道', aiAdvanced);
+  element('summary', '高级选项 · 接口协议与请求通道', aiAdvanced);
   const aiAdvancedBody = element('div', '', aiAdvanced); aiAdvancedBody.className = 'ai-advanced-body';
-  const aiBaseUrlField = element('div', '', aiAdvancedBody); aiBaseUrlField.className = 'ai-field';
-  const aiBaseUrlHead = element('div', '', aiBaseUrlField); aiBaseUrlHead.className = 'ai-field-head';
-  const aiBaseUrlLabel = element('label', 'Base URL', aiBaseUrlHead); aiBaseUrlLabel.className = 'ai-field-label';
-  const aiBaseUrlTag = element('span', '可改填中转地址', aiBaseUrlHead); aiBaseUrlTag.className = 'muted'; aiBaseUrlTag.dataset.aiBaseUrlTag = '';
-  const aiBaseUrl = element('input', '', aiBaseUrlField); aiBaseUrl.type = 'text'; aiBaseUrl.className = 'ai-url-input'; aiBaseUrl.name = 'ai-base-url'; aiBaseUrl.id = 'wd-ai-base-url'; aiBaseUrlLabel.htmlFor = aiBaseUrl.id;
-  aiBaseUrl.spellcheck = false;
-  aiBaseUrl.placeholder = 'https://api.deepseek.com/v1';
-  const aiBaseUrlError = element('p', '', aiBaseUrlField); aiBaseUrlError.className = 'ai-field-error'; aiBaseUrlError.id = 'wd-ai-base-url-error'; aiBaseUrlError.dataset.aiBaseUrlError = ''; aiBaseUrlError.hidden = true;
+  const aiProtocolField = element('div', '', aiAdvancedBody); aiProtocolField.className = 'ai-field';
+  const aiProtocolLabel = element('label', '接口协议', aiProtocolField); aiProtocolLabel.className = 'ai-field-label';
+  const aiProtocol = element('select', '', aiProtocolField); aiProtocol.name = 'ai-protocol'; aiProtocol.id = 'wd-ai-protocol'; aiProtocolLabel.htmlFor = aiProtocol.id;
+  for (const [val, txt] of [
+    ['auto', '自动识别（按 Base URL 判断，默认 OpenAI 兼容）'],
+    ['openai', 'OpenAI 兼容（/chat/completions）'],
+    ['anthropic', 'Anthropic 原生（/messages）'],
+    ['gemini', 'Gemini 原生（:generateContent）'],
+  ]) {
+    const opt = element('option', txt, aiProtocol); opt.value = val;
+  }
   const aiTransportLabel = element('label', '请求通道', aiAdvancedBody); aiTransportLabel.className = 'ai-field-label';
   const aiTransport = element('select', '', aiAdvancedBody); aiTransport.name = 'ai-transport'; aiTransport.id = 'wd-ai-transport'; aiTransportLabel.htmlFor = aiTransport.id;
   for (const [val, txt] of [['auto', '自动 (优先 GM_xmlhttpRequest → 回退 fetch)'], ['gm', '仅 GM_xmlhttpRequest（绕过浏览器 CORS）'], ['fetch', '仅页面 fetch（需端点放行 CORS）']]) {
@@ -12896,13 +12927,12 @@ function createPanel(win, controller, version, knowledge = null) {
   let aiDropdownFocusedIdx = -1;
   let aiFetchingModels = false;
   let aiTestingConnection = false;
-  let aiLastProviderId = null;
 
   const readAiFormValues = () => ({
-    provider: aiProvider.value,
     baseUrl: aiBaseUrl.value.trim(),
     model: aiModel.value.trim(),
     apiKey: aiApiKey.value.trim(),
+    protocol: aiProtocol.value,
     transport: aiTransport.value,
     autoGenerateOnLearn: aiAutoGen.checked,
   });
@@ -12922,15 +12952,18 @@ function createPanel(win, controller, version, knowledge = null) {
 
   const renderAiTestPlaceholder = () => {
     const vals = readAiFormValues();
-    const preset = getAiProviderPreset(vals.provider);
+    const hasAuth = hasAiAuthConfigured(vals);
     aiTestResult.replaceChildren();
     delete aiTestResult.dataset.tone;
-    if (preset?.requiresApiKey && !vals.apiKey) {
+    if (!vals.baseUrl && !vals.apiKey) {
       setAiConnBadge('unconfigured', '未配置');
-      element('div', '未填写 API Key（当前为零 AI 本地摘要档）。填好 Key 后可点「获取模型」与「测试连接」。', aiTestResult).className = 'ai-test-detail';
+      element('div', '未配置 AI 接口（当前为零 AI 本地摘要档）。填入 Base URL 与 API Key 后可点「获取模型」与「测试连接」。', aiTestResult).className = 'ai-test-detail';
     } else if (!vals.baseUrl) {
       setAiConnBadge('idle', '待配置');
       element('div', '请先填写 Base URL 后再测试连接。', aiTestResult).className = 'ai-test-detail';
+    } else if (!hasAuth) {
+      setAiConnBadge('unconfigured', '未配置');
+      element('div', '未填写 API Key（当前为零 AI 本地摘要档）。填好 Key 后可点「获取模型」与「测试连接」。', aiTestResult).className = 'ai-test-detail';
     } else if (!vals.model) {
       setAiConnBadge('idle', '待检测');
       element('div', '尚未选择模型。点「测试连接」将先验证端点与 Key 连通性，建议先「获取模型」选取具体模型。', aiTestResult).className = 'ai-test-detail';
@@ -12948,20 +12981,10 @@ function createPanel(win, controller, version, knowledge = null) {
 
   const validateAiBaseUrlField = () => {
     const vals = readAiFormValues();
-    const isCustom = vals.provider === 'custom';
-    aiBaseUrlTag.textContent = isCustom ? '必填' : '可改填中转地址';
-    aiBaseUrlTag.className = isCustom ? 'ai-req-tag' : 'muted';
     if (!vals.baseUrl) {
-      if (isCustom) {
-        aiBaseUrlError.textContent = '自定义模式必须填写 Base URL（如 https://your-relay.example/v1）';
-        aiBaseUrlError.hidden = false;
-        aiBaseUrl.setAttribute('aria-invalid', 'true');
-        aiBaseUrl.setAttribute('aria-describedby', aiBaseUrlError.id);
-      } else {
-        aiBaseUrlError.hidden = true;
-        aiBaseUrl.removeAttribute('aria-invalid');
-        aiBaseUrl.removeAttribute('aria-describedby');
-      }
+      aiBaseUrlError.hidden = true;
+      aiBaseUrl.removeAttribute('aria-invalid');
+      aiBaseUrl.removeAttribute('aria-describedby');
       return false;
     }
     try {
@@ -12979,19 +13002,11 @@ function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
-  const syncProviderMetaUi = () => {
+  const syncEndpointMetaUi = () => {
     const vals = readAiFormValues();
-    const preset = getAiProviderPreset(vals.provider);
     const proto = resolveAiProtocol(vals);
     aiProtoChip.textContent = protoLabelOf(proto);
-    aiCorsCard.dataset.cors = preset?.corsMode || 'custom';
-    const prefix = preset?.corsMode === 'direct' ? '✓ ' : '';
-    aiCorsBadge.textContent = `${prefix}${preset?.corsBadge || '自定义端点'}`;
-    aiCorsEndpoint.textContent = preset?.modelsEndpointHint || '';
-    aiProviderNote.textContent = preset?.note || '';
-    aiBaseUrl.placeholder = preset?.baseUrl || 'https://your-openai-compatible-relay.example/v1';
-    const urlValid = validateAiBaseUrlField();
-    if (vals.provider === 'custom' || !urlValid) aiAdvanced.open = true;
+    validateAiBaseUrlField();
   };
 
   const showAiModelsFeedback = ({ tone = 'info', title = '', hint = '', allowManualFocus = false } = {}) => {
@@ -13115,7 +13130,7 @@ function createPanel(win, controller, version, knowledge = null) {
       if (customOkText) {
         aiSaveStatus.textContent = customOkText;
       } else {
-        aiSaveStatus.textContent = res.settings.apiKey
+        aiSaveStatus.textContent = hasAiAuthConfigured(res.settings)
           ? (res.backend === 'gm' ? '已保存到 GM_setValue 隔离存储' : '已保存到本地 localStorage（非油猴降级模式）')
           : '已保存（零 AI 档）';
       }
@@ -13169,11 +13184,11 @@ function createPanel(win, controller, version, knowledge = null) {
     const vals = readAiFormValues();
     const revision = modelsRevision;
     setFetchModelsLoading(true);
-    showAiModelsFeedback({ tone: 'info', title: '正在请求模型列表…', hint: '等待服务商返回，可随时点「取消」中断。' });
+    showAiModelsFeedback({ tone: 'info', title: '正在请求模型列表…', hint: '等待接口返回，可随时点「取消」中断。' });
     try {
       const res = await kg.fetchModels(vals);
       const current = readAiFormValues();
-      if (revision !== modelsRevision || ['provider', 'baseUrl', 'apiKey', 'transport'].some(key => vals[key] !== current[key])) return;
+      if (revision !== modelsRevision || ['baseUrl', 'apiKey', 'protocol', 'transport'].some(key => vals[key] !== current[key])) return;
       if (res.aborted) {
         showAiModelsFeedback({ tone: 'warn', title: '已取消获取模型', hint: '可稍后重新获取或直接手动填写模型名。' });
         return;
@@ -13282,14 +13297,13 @@ function createPanel(win, controller, version, knowledge = null) {
 
   const syncAiForm = () => {
     const cfg = kg.getSettings();
-    aiProvider.value = cfg.provider;
-    aiLastProviderId = cfg.provider;
     aiBaseUrl.value = cfg.baseUrl;
     aiModel.value = cfg.model;
     aiApiKey.value = cfg.apiKey;
+    aiProtocol.value = cfg.protocol || 'auto';
     aiTransport.value = cfg.transport;
     aiAutoGen.checked = cfg.autoGenerateOnLearn === true;
-    syncProviderMetaUi();
+    syncEndpointMetaUi();
     syncAiCurrentModelPill();
     renderAiTestPlaceholder();
   };
@@ -13297,39 +13311,24 @@ function createPanel(win, controller, version, knowledge = null) {
   let dismissUndoKeyToast = null;
   const clearUndoKeyToast = () => { dismissUndoKeyToast?.(); dismissUndoKeyToast = null; };
 
-  aiProvider.addEventListener('change', () => {
-    clearUndoKeyToast();
-    const prevPreset = getAiProviderPreset(aiLastProviderId);
-    const nextPreset = getAiProviderPreset(aiProvider.value);
-    aiLastProviderId = aiProvider.value;
-    if (nextPreset) {
-      if (nextPreset.id === 'custom') {
-        if (prevPreset && aiBaseUrl.value.trim() === prevPreset.baseUrl) aiBaseUrl.value = '';
-      } else if (nextPreset.baseUrl) {
-        aiBaseUrl.value = nextPreset.baseUrl;
-      }
-      if (nextPreset.id !== 'custom') {
-        const curModel = aiModel.value.trim();
-        if (!curModel || (prevPreset && curModel === prevPreset.model)) {
-          aiModel.value = nextPreset.model || '';
-        }
-      }
-    }
-    invalidateModels();
-    syncProviderMetaUi();
-    syncAiCurrentModelPill();
-    renderAiTestPlaceholder();
-    persistAiSettings('已切换服务商并保存');
-  });
-
   aiBaseUrl.addEventListener('input', () => {
+    clearUndoKeyToast();
     invalidateModels();
-    syncProviderMetaUi();
+    syncEndpointMetaUi();
+    if (!aiTestingConnection) renderAiTestPlaceholder();
   });
   aiBaseUrl.addEventListener('change', () => {
-    syncProviderMetaUi();
+    clearUndoKeyToast();
+    syncEndpointMetaUi();
     renderAiTestPlaceholder();
     persistAiSettings('已更新 Base URL 并保存');
+  });
+
+  aiProtocol.addEventListener('change', () => {
+    invalidateModels();
+    syncEndpointMetaUi();
+    renderAiTestPlaceholder();
+    persistAiSettings('已更新接口协议并保存');
   });
 
   aiApiKey.addEventListener('input', () => {
@@ -13429,30 +13428,28 @@ function createPanel(win, controller, version, knowledge = null) {
   aiSaveBtn.className = 'soft';
   const aiResetBtn = button('ai-reset', '恢复默认', aiActions, () => {
     clearUndoKeyToast();
-    const def = getAiProviderPreset('deepseek');
-    aiProvider.value = def.id;
-    aiLastProviderId = def.id;
-    aiBaseUrl.value = def.baseUrl;
-    aiModel.value = def.model;
+    aiBaseUrl.value = '';
+    aiModel.value = '';
+    aiProtocol.value = 'auto';
     aiTransport.value = 'auto';
     invalidateModels();
-    syncProviderMetaUi();
+    syncEndpointMetaUi();
     syncAiCurrentModelPill();
     const res = kg.saveSettings({
-      provider: def.id,
-      baseUrl: def.baseUrl,
-      model: def.model,
+      baseUrl: '',
+      model: '',
+      protocol: 'auto',
       apiKey: aiApiKey.value,
       transport: 'auto',
     });
-    aiSaveStatus.textContent = res.ok ? '已恢复默认模型配置（API Key 保留）' : (res.error || '恢复失败');
+    aiSaveStatus.textContent = res.ok ? '已重置接口地址与模型配置（API Key 保留）' : (res.error || '恢复失败');
     renderAiTestPlaceholder();
   }, false);
   aiResetBtn.className = 'ghost';
   const aiClearBtn = button('ai-clear-key', '清空 Key', aiActions, () => {
     clearUndoKeyToast();
     const prevKey = aiApiKey.value.trim() || kg.getSettings?.()?.apiKey || '';
-    const prevProvider = aiProvider.value;
+    const prevBaseUrl = aiBaseUrl.value.trim();
     const res = kg.clearApiKey();
     aiApiKey.value = '';
     setKeyVisible(false);
@@ -13472,7 +13469,7 @@ function createPanel(win, controller, version, knowledge = null) {
           actionName: 'wd-undo-clear-key',
           onClick: () => {
             dismissUndoKeyToast = null;
-            if (aiProvider.value !== prevProvider || aiApiKey.value.trim()) return;
+            if (aiBaseUrl.value.trim() !== prevBaseUrl || aiApiKey.value.trim()) return;
             const restoreRes = kg.saveSettings({ ...readAiFormValues(), apiKey: prevKey });
             if (restoreRes.ok) {
               aiApiKey.value = prevKey;
@@ -14148,7 +14145,7 @@ function createPanel(win, controller, version, knowledge = null) {
     // Pure AI mode: keep existing clean AI reading experience completely untouched!
     if (usedAi && !isFallback) return;
 
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     const isPartial = usedAi && isFallback;
     const callout = element('div', '', container);
     callout.className = 'kg-source-callout';
@@ -14615,8 +14612,10 @@ function createPanel(win, controller, version, knowledge = null) {
     adding = false;
     setOpen(true);
     setPanelTab('ai');
-    if (aiApiKey.value.trim()) aiModel.focus();
-    else aiApiKey.focus();
+    const vals = readAiFormValues();
+    if (!vals.baseUrl) aiBaseUrl.focus();
+    else if (!hasAiAuthConfigured(vals)) aiApiKey.focus();
+    else aiModel.focus();
   };
 
   const renderTextWithCitations = (container, text, sectionId, hostEl, onSeek, knownCitations = []) => {
@@ -14717,7 +14716,7 @@ function createPanel(win, controller, version, knowledge = null) {
     kgModal.quizAiBtn.disabled = kgRunning || kgQuizBusy || !focusedHasSub;
     kgModal.quizAiBtn.title = !focusedHasSub ? noSubTip : '依据当前视频字幕用 AI 出题';
     kgModal.regenBtn.disabled = kgRunning || !focusedHasSub;
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     kgModal.qaInput.disabled = kgQaBusy || !focusedHasSub;
     kgModal.qaSendBtn.disabled = kgQaBusy || !hasKey || !focusedHasSub;
   };
@@ -14729,7 +14728,7 @@ function createPanel(win, controller, version, knowledge = null) {
     const courseId = getCurrentCourseId();
     const sectionId = focused?.sectionId || 'current';
     const sectionTitle = focused?.title || '当前课节';
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     const stored = loadSectionChat(win, courseId, sectionId, kgActiveChatSessionId);
     kgActiveChatSessionId = stored.activeSessionId;
     const messages = stored.messages || [];
@@ -14879,9 +14878,9 @@ function createPanel(win, controller, version, knowledge = null) {
       try { kgModal.qaInput.focus(); } catch { /* ignore */ }
       return;
     }
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     if (!hasKey) {
-      setKgBanner('需先配置 AI：请先点击「AI 设置」填写 Provider、Base URL 与 API Key 后再向 AI 提问。', 'warn');
+      setKgBanner('需先配置 AI：请先点击「AI 配置」填写 Base URL 与 API Key 后再向 AI 提问。', 'warn');
       renderQaDock();
       return;
     }
@@ -14998,7 +14997,7 @@ function createPanel(win, controller, version, knowledge = null) {
     const courseId = getCurrentCourseId();
     const sectionId = focused?.sectionId || 'current';
     const sectionTitle = focused?.title || '当前课节';
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     const stored = loadSectionQuiz(win, courseId, sectionId);
 
     const headCard = element('div', '', container); headCard.className = 'kg-card';
@@ -15257,6 +15256,8 @@ function createPanel(win, controller, version, knowledge = null) {
       const dialog = element('div', '', backdrop); dialog.className = 'kg-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-label', '视频 AI 讲义与导图');
       const head = element('div', '', dialog); head.className = 'kg-head';
       const headTop = element('div', '', head); headTop.className = 'kg-head-top';
+      headTop.append(createCmdiLogo(document, 'kg-cmdi-logo'));
+      const kgBrandSep = element('span', '', headTop); kgBrandSep.className = 'brand-sep kg-brand-sep'; kgBrandSep.setAttribute('aria-hidden', 'true');
       const titleWrap = element('div', '', headTop); titleWrap.className = 'kg-title-wrap';
       const kgTitle = element('h2', 'AI 讲义', titleWrap); kgTitle.dataset.kgTitle = '';
       const kgBadge = element('span', '本地摘要（未使用 AI）', titleWrap); kgBadge.className = 'kg-badge'; kgBadge.dataset.tone = 'local'; kgBadge.dataset.kgMode = '';

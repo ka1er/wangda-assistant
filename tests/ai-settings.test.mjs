@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import {
-  WD_AI_PROVIDERS,
+  WD_AI_STORAGE_KEYS,
   WD_AI_CHAT_TIMEOUT_MS,
   WD_AI_DEFAULT_CONCURRENCY,
-  getAiProviderPreset,
+  isLoopbackAiBaseUrl,
+  hasAiAuthConfigured,
   resolveAiProtocol,
   buildModelsUrl,
   buildChatEndpointUrl,
@@ -80,27 +81,28 @@ function createPanelHarness({ gmRequest = null, fetchFn = null, gmStorage = unde
   return { dom, win, kg, panel, root, flush, close };
 }
 
-test('Provider 预设覆盖常见服务商、标注跨域可达性，且多协议端点构建正确且不泄露 Key 到 URL', () => {
-  const ids = WD_AI_PROVIDERS.map(p => p.id);
-  for (const expected of ['openai', 'deepseek', 'dashscope', 'moonshot', 'zhipu', 'openrouter', 'siliconflow', 'gemini', 'anthropic', 'custom']) {
-    assert.ok(ids.includes(expected), `缺少预置 provider: ${expected}`);
-  }
-  const zhipu = getAiProviderPreset('zhipu');
-  assert.equal(zhipu.corsMode, 'relay-needed');
-  assert.match(zhipu.note, /CORS|GM|中转/u);
+test('按 Base URL 自动识别协议并支持手动覆盖，多协议端点构建正确且不泄露 Key 到 URL', () => {
+  // Auto protocol detection from Base URL (OpenAI default, Anthropic native, Gemini native + /openai fallback)
+  assert.equal(resolveAiProtocol({ baseUrl: 'https://api.deepseek.com/v1' }), 'openai');
+  assert.equal(resolveAiProtocol({ baseUrl: 'https://api.jarvisss.top/v1' }), 'openai');
+  assert.equal(resolveAiProtocol({ baseUrl: 'https://generativelanguage.googleapis.com/v1beta' }), 'gemini');
+  assert.equal(resolveAiProtocol({ baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' }), 'openai');
+  assert.equal(resolveAiProtocol({ baseUrl: 'https://api.anthropic.com/v1' }), 'anthropic');
+  assert.equal(resolveAiProtocol({ baseUrl: 'https://api.anthropic.com/v1/chat/completions' }), 'openai');
 
-  const openai = getAiProviderPreset('openai');
-  assert.equal(openai.corsMode, 'proxy-or-relay');
-  assert.match(openai.note, /中转|代理/u);
+  // Path suffix auto-detection for custom relay endpoints
+  assert.equal(resolveAiProtocol({ baseUrl: 'https://relay.example.com/v1/messages' }), 'anthropic');
+  assert.equal(resolveAiProtocol({ baseUrl: 'https://relay.example.com/v1beta/models/gemini-2.5-flash:generateContent' }), 'gemini');
 
-  const deepseek = getAiProviderPreset('deepseek');
-  assert.equal(deepseek.corsMode, 'direct');
+  // Explicit protocol override for custom relay domains
+  assert.equal(resolveAiProtocol({ protocol: 'anthropic', baseUrl: 'https://claude-relay.example.com/v1' }), 'anthropic');
+  assert.equal(resolveAiProtocol({ protocol: 'gemini', baseUrl: 'https://gemini-relay.example.com/v1beta' }), 'gemini');
+  assert.equal(resolveAiProtocol({ protocol: 'openai', baseUrl: 'https://api.anthropic.com/v1' }), 'openai');
 
-  // Protocol detection (including backward-compatible Gemini /openai URL)
-  assert.equal(resolveAiProtocol({ provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' }), 'gemini');
-  assert.equal(resolveAiProtocol({ provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' }), 'openai');
-  assert.equal(resolveAiProtocol({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' }), 'anthropic');
-  assert.equal(resolveAiProtocol({ provider: 'anthropic', baseUrl: 'https://relay.example.com/v1/chat/completions' }), 'openai');
+  // Loopback helper for optional API Key on local models
+  assert.equal(isLoopbackAiBaseUrl('http://127.0.0.1:11434/v1'), true);
+  assert.equal(isLoopbackAiBaseUrl('http://localhost:1234/v1'), true);
+  assert.equal(isLoopbackAiBaseUrl('https://api.openai.com/v1'), false);
 
   // Models URL normalization
   assert.equal(buildModelsUrl('https://api.deepseek.com/v1', 'openai'), 'https://api.deepseek.com/v1/models');
@@ -146,7 +148,7 @@ test('fetchAiModels 覆盖 OpenAI/Gemini/Anthropic 真实端点解析、错误�
     return { abort() {} };
   };
   const rOpenAi = await fetchAiModels(
-    { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-demo-fake-key-1234', transport: 'auto' },
+    { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-demo-fake-key-1234', transport: 'auto' },
     { gmRequest: gmOk },
   );
   assert.equal(rOpenAi.ok, true);
@@ -188,7 +190,7 @@ test('fetchAiModels 覆盖 OpenAI/Gemini/Anthropic 真实端点解析、错误�
   // 3. Anthropic native GET /v1/models with x-api-key + version + browser-access header
   let anthropicReq = null;
   const rAnthropic = await fetchAiModels(
-    { provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant-fake-123456', transport: 'fetch' },
+    { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514', apiKey: 'sk-ant-fake-123456', transport: 'fetch' },
     {
       fetchFn: async (url, init) => {
         anthropicReq = { url, init };
@@ -398,7 +400,7 @@ test('testAiConnection 覆盖极小请求、五类结果分类、耗时、多协
   assert.match(degraded.notTestedWhat, /未测试|尚未选择模型/u);
 });
 
-test('设置页 AI 面板交互：Provider 联动、眼睛显隐、获取模型可搜索下拉、失败降级手动输入、测试连接状态流转与旧模型平滑兼容', async () => {
+test('设置页 AI 面板交互：Base URL 自动识别协议、眼睛显隐、获取模型可搜索下拉、失败降级手动输入、测试连接状态流转与旧模型平滑兼容', async () => {
   let mode = 'models-ok';
   let slowCancelTriggered = false;
   const fakeFetch = async (url, init) => {
@@ -434,18 +436,20 @@ test('设置页 AI 面板交互：Provider 联动、眼睛显隐、获取模型�
   const h = createPanelHarness({ fetchFn: fakeFetch });
   try {
     const { win, root, flush } = h;
-    // Strict shadowRoot constraints: no <svg>, no <textarea>, all buttons type=button
-    assert.equal(root.querySelector('svg'), null);
+    // Strict shadowRoot constraints: only brand logo SVG (no icon/mindmap SVG), no <textarea>, all buttons type=button
+    assert.equal(root.querySelector('svg:not([data-cmdi-logo])'), null);
     assert.equal(root.querySelector('textarea'), null);
     assert.ok([...root.querySelectorAll('button')].every(b => b.type === 'button'));
 
-    // 1. Existing legacy manual model name preserved smoothly & directly testable
-    saveAiSettings(win, { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'legacy-hand-typed-v1', apiKey: 'sk-legacy', transport: 'fetch' });
-    // Trigger reload into form by switching back and forth? Instead create a fresh panel below for legacy check, or verify here via open:
-    const provSel = root.querySelector('[name="ai-provider"]');
+    // 1. Direct Base URL + API Key form (no Provider dropdown or CORS card)
+    assert.equal(root.querySelector('[name="ai-provider"]'), null);
+    assert.equal(root.querySelector('[data-ai-cors-card]'), null);
     const urlInput = root.querySelector('[name="ai-base-url"]');
+    const protoSel = root.querySelector('[name="ai-protocol"]');
+    const protoChip = root.querySelector('[data-ai-proto-chip]');
     const modelInput = root.querySelector('[name="ai-model"]');
     const keyInput = root.querySelector('[name="ai-api-key"]');
+    assert.equal(root.querySelector('[data-ai-advanced]').contains(urlInput), false, 'Base URL 应直接置顶显示而非收在高级选项内');
 
     // Password eye toggle works without any SVG
     const toggleKeyBtn = root.querySelector('[data-action="ai-toggle-key"]');
@@ -456,23 +460,35 @@ test('设置页 AI 面板交互：Provider 联动、眼睛显隐、获取模型�
     assert.equal(toggleKeyBtn.dataset.visible, 'true');
     toggleKeyBtn.click();
     assert.equal(keyInput.type, 'password');
-    assert.equal(root.querySelector('svg'), null);
+    assert.equal(root.querySelector('svg:not([data-cmdi-logo])'), null);
 
-    // Provider switch updates baseUrl & CORS badge
-    provSel.value = 'zhipu';
-    provSel.dispatchEvent(new win.Event('change', { bubbles: true }));
-    assert.equal(urlInput.value, 'https://open.bigmodel.cn/api/paas/v4');
-    assert.equal(root.querySelector('[data-ai-cors-card]').dataset.cors, 'relay-needed');
-    assert.match(root.querySelector('[data-ai-cors-badge]').textContent, /中转|GM/u);
+    // Base URL auto-detects protocol & validates malformed URL inline
+    urlInput.value = 'https://api.anthropic.com/v1';
+    urlInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    assert.equal(protoChip.textContent, 'Anthropic 原生');
 
-    provSel.value = 'custom';
-    provSel.dispatchEvent(new win.Event('change', { bubbles: true }));
-    assert.equal(urlInput.value, '');
+    urlInput.value = 'https://generativelanguage.googleapis.com/v1beta';
+    urlInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    assert.equal(protoChip.textContent, 'Gemini 原生');
+
+    urlInput.value = 'http://insecure.example.com/v1';
+    urlInput.dispatchEvent(new win.Event('input', { bubbles: true }));
     assert.equal(root.querySelector('[data-ai-base-url-error]').hidden, false);
 
-    // Switch back to deepseek + fill key
-    provSel.value = 'deepseek';
-    provSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+    // Explicit protocol override in Advanced fold works on custom relay URLs
+    urlInput.value = 'https://relay.example.com/v1';
+    urlInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    assert.equal(protoChip.textContent, 'OpenAI 兼容');
+    protoSel.value = 'anthropic';
+    protoSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+    assert.equal(protoChip.textContent, 'Anthropic 原生');
+    protoSel.value = 'auto';
+    protoSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+    assert.equal(protoChip.textContent, 'OpenAI 兼容');
+
+    // Set DeepSeek URL + Key + fetch transport for model picker & connection tests
+    urlInput.value = 'https://api.deepseek.com/v1';
+    urlInput.dispatchEvent(new win.Event('change', { bubbles: true }));
     keyInput.value = 'sk-ui-valid';
     keyInput.dispatchEvent(new win.Event('change', { bubbles: true }));
     root.querySelector('[name="ai-transport"]').value = 'fetch';
@@ -666,10 +682,10 @@ test('全链路打通：设置页切换模型/Provider/Key 后，导览、问答
     assert.equal(firstQuiz.fromCache, false);
     assert.equal(requests.at(-1).body.model, 'deepseek-chat');
 
-    // Step 2: Change provider + model + Key in settings UI to Anthropic Claude
-    const provSel = root.querySelector('[name="ai-provider"]');
-    provSel.value = 'anthropic';
-    provSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+    // Step 2: Change Base URL + model + Key in settings UI to Anthropic Claude (protocol auto-detected)
+    const urlInput = root.querySelector('[name="ai-base-url"]');
+    urlInput.value = 'https://api.anthropic.com/v1';
+    urlInput.dispatchEvent(new win.Event('change', { bubbles: true }));
     const keyInput = root.querySelector('[name="ai-api-key"]');
     keyInput.value = 'sk-ant-new-key';
     keyInput.dispatchEvent(new win.Event('change', { bubbles: true }));
@@ -747,10 +763,11 @@ test('模型列表在配置变化后清空，迟到响应不能覆盖新配置',
   const h = createPanelHarness({ fetchFn: () => new Promise(resolve => { resolveFetch = resolve; }) });
   try {
     const { root, win, flush } = h;
+    const url = root.querySelector('[name="ai-base-url"]'); url.value = 'https://first.example/v1'; url.dispatchEvent(new win.Event('input'));
     const key = root.querySelector('[name="ai-api-key"]'); key.value = 'test-key'; key.dispatchEvent(new win.Event('input'));
     const transport = root.querySelector('[name="ai-transport"]'); transport.value = 'fetch'; transport.dispatchEvent(new win.Event('change'));
     const fetchBtn = root.querySelector('[data-action="ai-fetch-models"]'); fetchBtn.click(); await flush();
-    const url = root.querySelector('[name="ai-base-url"]'); url.value = 'https://other.example/v1'; url.dispatchEvent(new win.Event('input'));
+    url.value = 'https://other.example/v1'; url.dispatchEvent(new win.Event('input'));
     resolveFetch({ status: 200, text: async () => JSON.stringify({ data: [{ id: 'old-model' }] }) }); await flush();
     assert.equal(root.querySelector('[data-ai-model-dropdown]').hidden, true);
     assert.doesNotMatch(root.querySelector('[data-ai-model-list]').textContent, /old-model/u);
@@ -1864,5 +1881,172 @@ test('发版回归：VTT 抓取中止不污染已有归档或锁死字幕态，�
     assert.equal(llmCalls, beforeReopenCalls + 1);
   } finally {
     dom.window.close();
+  }
+});
+
+test('从旧版升级时，已存 Anthropic/Gemini 中转配置平滑保留原生协议，且再次保存不丢失', () => {
+  const dom = new JSDOM('<body></body>', { url: 'https://wangda.chinamobile.com/#/home' });
+  try {
+    const win = dom.window;
+    const gmMap = new Map();
+    const gmStorage = {
+      get: (k, def) => (gmMap.has(k) ? gmMap.get(k) : def),
+      set: (k, v) => { gmMap.set(k, v); },
+    };
+
+    // Legacy v0.2.0-beta.3 Anthropic custom relay config (no protocol field)
+    gmMap.set(WD_AI_STORAGE_KEYS.config, {
+      provider: 'anthropic',
+      baseUrl: 'https://claude-relay.example.com/v1',
+      model: 'claude-sonnet-4-20250514',
+      transport: 'auto',
+      updatedAt: 1000,
+    });
+    const loadedAnt = loadAiSettings(win, { gmStorage });
+    assert.equal(loadedAnt.protocol, 'anthropic');
+    assert.equal(resolveAiProtocol(loadedAnt), 'anthropic');
+    // Modifying another field (e.g. autoGenerateOnLearn) must NOT downgrade protocol back to openai
+    saveAiSettings(win, { autoGenerateOnLearn: true }, { gmStorage });
+    assert.equal(loadAiSettings(win, { gmStorage }).protocol, 'anthropic');
+
+    // Legacy Gemini custom relay config
+    gmMap.set(WD_AI_STORAGE_KEYS.config, {
+      provider: 'gemini',
+      baseUrl: 'https://gemini-relay.example.com/v1beta',
+      model: 'gemini-2.5-flash',
+      transport: 'auto',
+      updatedAt: 2000,
+    });
+    const loadedGem = loadAiSettings(win, { gmStorage });
+    assert.equal(loadedGem.protocol, 'gemini');
+    assert.equal(resolveAiProtocol(loadedGem), 'gemini');
+
+    // Direct resolveAiProtocol calls without protocol preserve legacy provider, while explicit 'auto' uses URL detection
+    assert.equal(resolveAiProtocol({ provider: 'anthropic', baseUrl: 'https://claude-relay.example.com/v1' }), 'anthropic');
+    assert.equal(resolveAiProtocol({ provider: 'gemini', baseUrl: 'https://gemini-relay.example.com/v1beta' }), 'gemini');
+    assert.equal(resolveAiProtocol({ provider: 'anthropic', protocol: 'auto', baseUrl: 'https://claude-relay.example.com/v1' }), 'openai');
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('本机回环模型（如 Ollama 无 API Key）全链路畅通：拉模型、测连接、导览、问答、出题与弹窗 UI 均不阻断', async () => {
+  const seenUrls = [];
+  const fakeFetch = async (url, init) => {
+    seenUrls.push(url);
+    if (url.endsWith('/models')) {
+      return { status: 200, text: async () => JSON.stringify({ data: [{ id: 'qwen3:8b' }] }) };
+    }
+    const body = JSON.parse(init.body);
+    const sys = body.messages?.[0]?.content || '';
+    if (body.messages?.length === 1 && body.messages[0].content === 'hi') {
+      return { status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: 'ok' } }] }) };
+    }
+    if (sys.includes('出题') || sys.includes('questions')) {
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                questions: [{
+                  type: 'choice',
+                  question: '零信任强调什么原则？',
+                  options: ['A. 永不信任始终验证', 'B. 默认内网可信'],
+                  correctIndex: 0,
+                  explanation: '原字幕明确强调永不信任始终验证 [S01]。',
+                  segId: 'S01',
+                  quote: '永不信任始终验证原则',
+                }],
+              }),
+            },
+          }],
+        }),
+      };
+    }
+    if (sys.includes('答疑') || sys.includes('citations')) {
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                answer: '零信任强调永不信任始终验证原则 [S01]。',
+                citations: [{ segId: 'S01', quote: '永不信任始终验证原则', note: '核心原则' }],
+              }),
+            },
+          }],
+        }),
+      };
+    }
+    return {
+      status: 200,
+      text: async () => JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              summary: '零信任网络架构强调永不信任始终验证与微隔离。',
+              keyPoints: [{ text: '零信任强调永不信任始终验证原则', segId: 'S01', quote: '永不信任始终验证原则' }],
+              outline: [{ name: '核心原则', points: [{ text: '微隔离缩小横向移动攻击面', segId: 'S02', quote: '缩小横向移动攻击面' }] }],
+              glossary: [],
+            }),
+          },
+        }],
+      }),
+    };
+  };
+
+  const h = createPanelHarness({ fetchFn: fakeFetch });
+  try {
+    const { win, kg, root, flush } = h;
+    const localCfg = { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3:8b', apiKey: '', protocol: 'auto', transport: 'fetch' };
+    assert.equal(hasAiAuthConfigured(localCfg), true);
+
+    const modelsRes = await fetchAiModels(localCfg, { fetchFn: fakeFetch });
+    assert.equal(modelsRes.ok, true);
+    const connRes = await testAiConnection(localCfg, { fetchFn: fakeFetch });
+    assert.equal(connRes.ok, true);
+
+    // Save via panel UI with empty key -> must NOT say "零 AI 档"
+    root.querySelector('[name="ai-base-url"]').value = localCfg.baseUrl;
+    root.querySelector('[name="ai-model"]').value = localCfg.model;
+    root.querySelector('[name="ai-api-key"]').value = '';
+    root.querySelector('[name="ai-transport"]').value = 'fetch';
+    root.querySelector('[data-action="ai-save"]').click();
+    assert.doesNotMatch(root.querySelector('[data-ai-save-status]').textContent, /零 AI 档/u);
+
+    const guide = await kg.analyze({ scope: 'section', useAi: true });
+    assert.equal(guide.usedAi, true, '本机回环模型留空 Key 应可正常生成 AI 讲义');
+
+    const qa = await askSectionQuestion({
+      win,
+      courseTitle: '安全课',
+      courseId: 'c-ai',
+      section: guide.tree.sections[0],
+      question: '零信任是什么？',
+      settings: kg.getSettings(),
+      fetchFn: fakeFetch,
+    });
+    assert.equal(qa.ok, true, '本机回环模型留空 Key 应可正常 AI 问答');
+
+    const quiz = await generateSectionQuiz({
+      win,
+      courseTitle: '安全课',
+      courseId: 'c-ai',
+      section: guide.tree.sections[0],
+      settings: kg.getSettings(),
+      fetchFn: fakeFetch,
+    });
+    assert.equal(quiz.ok, true, '本机回环模型留空 Key 应可正常 AI 出题');
+
+    // Open modal -> QA input & send button unlocked, no-AI warning hidden
+    root.querySelector('[data-action="panel-tab-guides"]').click();
+    root.querySelector('[data-action="knowledge-open"]').click();
+    await flush(60);
+    const modal = root.querySelector('[data-knowledge-modal]');
+    assert.equal(modal.querySelector('[data-kg-qa-noai]').hidden, true);
+    assert.equal(modal.querySelector('[data-action="kg-qa-send"]').disabled, false);
+  } finally {
+    h.close();
   }
 });

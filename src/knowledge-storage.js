@@ -552,7 +552,7 @@ export function saveCourseGuideArchive(win, courseId, archive, options = {}) {
     markdown: typeof archive.markdown === 'string' ? archive.markdown : (existing?.markdown || ''),
     courseData: compactData,
     estimates: archive.estimates || existing?.estimates || null,
-    provider: archive.provider || existing?.provider || '',
+    baseUrl: archive.baseUrl || existing?.baseUrl || '',
     model: archive.model || existing?.model || '',
     channel: archive.channel || existing?.channel || null,
     cachedAt: Number(archive.cachedAt) || now,
@@ -921,10 +921,11 @@ export function migrateLegacyStorage(win, options = {}) {
       if (parsedConfig && typeof parsedConfig === 'object' && !Array.isArray(parsedConfig)) {
         if (gm) {
           const existing = readStoredAiConfig(win, options).config;
-          const hasExisting = existing && typeof existing.provider === 'string' && existing.updatedAt;
+          const hasExisting = Boolean(existing && existing.updatedAt && (typeof existing.baseUrl === 'string' || typeof existing.provider === 'string'));
           if (!hasExisting) {
             const wRes = writeStoredAiConfig(win, parsedConfig, options);
-            const verified = wRes.ok && Boolean(readStoredAiConfig(win, options).config?.provider || Object.keys(parsedConfig).length === 0);
+            const readBack = readStoredAiConfig(win, options).config;
+            const verified = wRes.ok && Boolean(readBack?.updatedAt || typeof readBack?.baseUrl === 'string' || readBack?.provider || Object.keys(parsedConfig).length === 0);
             if (verified) {
               anyMigrated = true;
               items.config = { status: 'migrated', count: 1, cleanedLegacy: false };

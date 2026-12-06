@@ -259,10 +259,10 @@ test('AI Key 与配置优先存 GM_setValue 隔离存储，无 GM 时降级 loca
 
     const init = loadAiSettings(win);
     assert.equal(init.apiKey, '');
-    assert.equal(init.provider, 'deepseek');
+    assert.equal(init.baseUrl, '');
+    assert.equal(init.protocol, 'auto');
 
     const saved = saveAiSettings(win, {
-      provider: 'custom',
       baseUrl: 'https://relay.example.com/v1',
       model: 'gpt-4o-mini',
       apiKey: 'sk-local-secret-123',
@@ -544,8 +544,9 @@ test('面板设置区展示本地 Key 告知文案与一键清空，导览弹窗
     panel.open();
     const root = win.document.getElementById('wangda-assistant').shadowRoot;
 
-    // Initial shadowRoot must contain NO svg and NO textarea
-    assert.equal(root.querySelector('svg'), null);
+    // Initial shadowRoot mounts only the pure-DOM CMDI brand logo SVG (no mindmap SVG and no textarea)
+    assert.ok(root.querySelector('header svg[data-cmdi-logo]'));
+    assert.equal(root.querySelector('svg:not([data-cmdi-logo])'), null);
     assert.equal(root.querySelector('textarea'), null);
 
     // Privacy notice and AI config inputs present in settings
@@ -584,9 +585,10 @@ test('面板设置区展示本地 Key 告知文案与一键清空，导览弹窗
     assert.match(modal.querySelector('[data-kg-source-callout-desc]').textContent, /API Key 无效|HTTP 401/u);
     assert.ok(modal.querySelector('[data-action="kg-callout-settings"]'));
 
-    // Close modal -> SVG removed
+    // Close modal -> mindmap SVG removed (only panel header CMDI logo remains)
     modal.querySelector('[data-action="kg-close"]').click();
-    assert.equal(root.querySelector('svg'), null);
+    assert.equal(root.querySelector('svg[data-kg-svg]'), null);
+    assert.equal(root.querySelector('svg:not([data-cmdi-logo])'), null);
 
     // One-click clear Key
     root.querySelector('[data-action="ai-clear-key"]').click();
@@ -1942,18 +1944,22 @@ test('UI 精简与设置收拢：首屏隐藏版本/诊断/AI配置，设置仅�
     assert.equal(host.dataset.theme, 'dark');
     assert.equal(win.localStorage.getItem('wangda-assistant.ui.theme'), 'dark');
 
-    // 4. AI settings "恢复默认" resets provider/baseUrl/model while keeping API key intact; "清空 Key" clears it
-    root.querySelector('[name="ai-provider"]').value = 'custom';
+    // 4. AI settings "恢复默认" resets baseUrl/model/protocol/transport while keeping API key intact; "清空 Key" clears it
+    assert.equal(root.querySelector('[name="ai-provider"]'), null, '应已移除冗余的服务商下拉框');
     root.querySelector('[name="ai-base-url"]').value = 'https://relay.example.com/v1';
+    root.querySelector('[name="ai-protocol"]').value = 'anthropic';
     root.querySelector('[name="ai-model"]').value = 'custom-model';
     root.querySelector('[name="ai-api-key"]').value = 'sk-keep-me';
     root.querySelector('[data-action="ai-save"]').click();
     assert.equal(loadAiSettings(win).model, 'custom-model');
+    assert.equal(loadAiSettings(win).protocol, 'anthropic');
 
     root.querySelector('[data-action="ai-reset"]').click();
     const afterReset = loadAiSettings(win);
-    assert.equal(afterReset.provider, 'deepseek');
-    assert.equal(afterReset.model, 'deepseek-chat');
+    assert.equal(afterReset.baseUrl, '');
+    assert.equal(afterReset.model, '');
+    assert.equal(afterReset.protocol, 'auto');
+    assert.equal(afterReset.transport, 'auto');
     assert.equal(afterReset.apiKey, 'sk-keep-me', '恢复默认模型配置不应误删已存 Key');
 
     root.querySelector('[data-action="ai-clear-key"]').click();

@@ -306,6 +306,86 @@ test('引用查表校验四类核心用例：正常命中、ID 不存在、时�
   assert.equal(legacyHallucinated.reasonCode, 'text_mismatch');
 });
 
+test('引用核验防误判：改写句抄入 quote 改走改写阈值、跨段切分允许相邻衔接窗口，同时保持错段与编造拦截', () => {
+  const secIndex = buildSegmentIndex({
+    sectionId: 'sec-boundary',
+    durationSec: 180,
+    segments: [
+      { startMs: 10000, endMs: 40000, text: '目前我们做算子优化重点在Attention和MOE这两个核心模块上' },
+      { startMs: 40000, endMs: 85000, text: '占到单程计算的85的时间所以这也是我们去做性能优化提升的一个点 但这个点其实其实也只是一部分 在这个基础上更影响它的是我们的显存带宽' },
+      { startMs: 85000, endMs: 130000, text: '接下来我们看统一调度和多集群流量切换如何支撑模型平滑升级' },
+    ],
+  });
+
+  // 1. Real-world screenshot case: AI copied paraphrased claim into quote, AND sentence straddles S01 -> S02 with ASR missing "%"
+  const claim = '算子优化重点在Attention和MOE，占单程计算85%时间';
+  const copiedQuoteHit = verifyCitation({ segId: 'S02', text: claim, quote: claim }, secIndex, { claimText: claim });
+  assert.equal(copiedQuoteHit.verified, true, '改写句被抄进 quote 且跨段衔接时不应误报原文不符');
+  assert.equal(copiedQuoteHit.segId, 'S02');
+
+  // 2. Distinct cross-boundary quote (not identical to claim) also passes via prev+seg boundary window when S02 has real anchor overlap
+  const boundaryQuoteHit = verifyCitation(
+    { segId: 'S02', quote: 'Attention和MOE占单程计算85%时间' },
+    secIndex,
+    { claimText: '算子优化重点集中在两个模块' },
+  );
+  assert.equal(boundaryQuoteHit.verified, true, '跨 S01/S02 边界的真实引述在主段有锚点命中时应核验通过');
+
+  // 3. Anti-hallucination MUST remain intact: wrong neighbor (S03 has zero anchor for S02 content) & fabricated text still rejected
+  const wrongNeighbor = verifyCitation({ segId: 'S03', quote: '占到单程计算的85的时间' }, secIndex);
+  assert.equal(wrongNeighbor.verified, false, '主段无锚点命中时不得借相邻段蒙混过关');
+  assert.equal(wrongNeighbor.reasonCode, 'text_mismatch');
+
+  const fabricated = verifyCitation(
+    { segId: 'S02', text: '财务报销审批需三天内签字', quote: '财务报销审批需三天内签字' },
+    secIndex,
+    { claimText: '财务报销审批需三天内签字' },
+  );
+  assert.equal(fabricated.verified, false, '编造内容即使 quote 与 text 一致也必须被拦截');
+  assert.equal(fabricated.reasonCode, 'text_mismatch');
+
+  // 3b. Same-topic wrong neighbor (sharing topic keyword "算力网络" across S01 & S02): quoting S01 while falsely citing S02 MUST fail
+  const sameTopicIndex = buildSegmentIndex({
+    sectionId: 'sec-same-topic',
+    durationSec: 120,
+    segments: [
+      { startMs: 0, endMs: 40000, text: '在算力网络架构下，我们通过光电协同调度实现跨域东西向流量无损转发。' },
+      { startMs: 40000, endMs: 80000, text: '在算力网络运维阶段，需要建立全网故障自动收敛与分钟级定位闭环。' },
+    ],
+  });
+  const wrongSameTopicNeighbor = verifyCitation(
+    { segId: 'S02', quote: '算力网络通过光电协同调度实现跨域无损转发' },
+    sameTopicIndex,
+  );
+  assert.equal(wrongSameTopicNeighbor.verified, false, '同主题共词的错邻段引用不得借跨段窗口绕过核验');
+  assert.equal(wrongSameTopicNeighbor.reasonCode, 'text_mismatch');
+
+  // 4. Chunk & course aggregation prompts must carry forward high-confidence verified Stage-1 quotes,
+  // drop low-confidence paraphrased quotes (< 0.35), and forbid copying rewritten text into quote
+  const pChunkAgg = buildSectionChunkAggregationPrompt('算力课', { title: 'Tokens服务' }, [{
+    summary: '摘要',
+    keyPoints: [
+      { text: claim, segId: 'S02', citation: { verified: true, similarity: 0.72, rawQuote: '占到单程计算的85的时间' } },
+      { text: '显存带宽是重要影响因素', segId: 'S02', citation: { verified: true, similarity: 0.25, rawQuote: '显存带宽是重要影响因素' } },
+    ],
+    outline: [{ name: '优化', points: [{ text: '显存带宽是关键瓶颈', segId: 'S02', citation: { verified: true, similarity: 0.8, rawQuote: '更影响它的是我们的显存带宽' } }] }],
+  }]);
+  assert.match(pChunkAgg.user, /\(原话:占到单程计算的85的时间\)/u);
+  assert.doesNotMatch(pChunkAgg.user, /\(原话:显存带宽是重要影响因素\)/u, '仅靠改写阈值通过的低重合引述不应被当作原话透传到二次聚合');
+  assert.match(pChunkAgg.user, /\(原话:更影响它的是我们的显存带宽\)/u);
+  assert.match(pChunkAgg.system, /严禁把改写后的 text 复制进 quote/u);
+
+  const pCourseAgg = buildCourseAggregationPrompt('算力课', [{
+    sectionId: 'sec-1',
+    title: '第一节',
+    summary: '摘要',
+    keyPoints: [{ text: claim, segId: 'S02', citation: { verified: true, similarity: 0.72, rawQuote: '占到单程计算的85的时间' } }],
+    outline: [],
+  }]);
+  assert.match(pCourseAgg.user, /\(原话:占到单程计算的85的时间\)/u);
+  assert.match(pCourseAgg.system, /严禁把改写后的 text 复制进 quote/u);
+});
+
 test('AI 总结、问答、出题全链路贯通查表校验：伪造 ID 与原文不符均标记为 unverified 且不给 verified seconds', async () => {
   const { dom, win } = createMockGmWindow();
   try {
@@ -844,7 +924,8 @@ test('一次性迁移（正常路径 + 失败保留原始数据不丢失）', ()
       assert.equal(win.localStorage.getItem(WD_LEGACY_STORAGE_KEYS.apiKey), null);
       assert.equal(gmStore.get(WD_GM_STORAGE_KEYS.apiKey), 'sk-legacy-secret');
       assert.equal(loadAiSettings(win).apiKey, 'sk-legacy-secret');
-      assert.equal(loadAiSettings(win).provider, 'dashscope');
+      assert.equal(loadAiSettings(win).baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+      assert.equal(loadAiSettings(win).model, 'qwen-plus');
       assert.equal(loadSectionChat(win, 'c-old', 's-1').messages[0].content, '旧问答问题');
       assert.equal(loadSectionQuiz(win, 'c-old', 's-1').questions[0].question, '旧测验题');
       assert.equal(loadCourseWrongQuestions(win, 'c-old').length, 1);

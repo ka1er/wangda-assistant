@@ -255,7 +255,7 @@ test('悬浮面板阻断点击与指针事件向宿主网大页面冒泡，且�
   }
 });
 
-test('弹窗 Toast 位于遮罩之上、关窗清理弹窗 Toast、切服务商不误恢复旧 Key、禁用态样式完整', async () => {
+test('弹窗 Toast 位于遮罩之上、关窗清理弹窗 Toast、更改 Base URL 不误恢复旧 Key、禁用态样式与五项视觉修复完整', async () => {
   const { dom, win, root, panel, openModal } = createModalFixture({
     withSubtitles: true,
     fetchFn: async () => ({ ok: false, status: 500, text: async () => '{"error":{"message":"server err"}}' }),
@@ -286,15 +286,28 @@ test('弹窗 Toast 位于遮罩之上、关窗清理弹窗 Toast、切服务商�
     modal.querySelector('[data-action="kg-close"]').click();
     assert.equal(root.querySelector('[data-action="wd-retry-qa"]'), null, '关闭弹窗必须清理弹窗级持久错误 Toast');
 
-    // 4. Switching provider after clearing API key invalidates undo toast and prevents restoring old key
+    // 4. Changing Base URL after clearing API key invalidates undo toast and prevents restoring old key
     root.querySelector('[data-action="panel-tab-ai"]').click();
     root.querySelector('[data-action="ai-clear-key"]').click();
     assert.ok(root.querySelector('[data-action="wd-undo-clear-key"]'));
-    const providerSel = root.querySelector('#wd-ai-provider');
-    providerSel.value = 'openai';
-    providerSel.dispatchEvent(new win.Event('change'));
-    assert.equal(root.querySelector('[data-action="wd-undo-clear-key"]'), null, '切换服务商后应自动撤销旧 Key 恢复提示');
+    const baseUrlInput = root.querySelector('#wd-ai-base-url');
+    baseUrlInput.value = 'https://api.openai.com/v1';
+    baseUrlInput.dispatchEvent(new win.Event('change'));
+    assert.equal(root.querySelector('[data-action="wd-undo-clear-key"]'), null, '更改 Base URL 后应自动撤销旧 Key 恢复提示');
     assert.equal(root.querySelector('[name="ai-api-key"]').value, '');
+
+    // 5. Verify CMDI vector logo, fixed expanded panel height, model option non-shrink, and full-width quiz stem CSS
+    assert.ok(root.querySelector('header svg[data-cmdi-logo]'), '悬浮面板顶栏应展示 CMDI 矢量标识');
+    const modal2 = await openModal();
+    assert.ok(modal2.querySelector('.kg-head-top svg[data-cmdi-logo]'), '讲义阅读弹窗顶栏应展示 CMDI 矢量标识');
+    assert.match(allCss, /--cmdi-green:#8EC320;--cmdi-blue:#0086D0/u);
+    assert.match(allCss, /--cmdi-green:#9FD43B;--cmdi-blue:#4BB4F5/u);
+    assert.match(allCss, /section:not\(\[data-collapsed="true"\]\)\{height:min\(640px,calc\(100dvh - 32px\)\)\}/u);
+    assert.match(allCss, /section\[data-collapsed="true"\]\{height:auto\}/u);
+    assert.match(allCss, /\.ai-model-option\{[^}]*flex-shrink:0[^}]*white-space:normal/u);
+    assert.match(allCss, /\.kg-card-head h3\{flex:1;/u);
+    assert.match(allCss, /\[data-kg-quiz-item\] \.kg-card-head h3\{text-wrap:wrap;/u);
+    modal2.querySelector('[data-action="kg-close"]').click();
   } finally {
     panel.destroy();
     dom.window.close();

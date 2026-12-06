@@ -1,7 +1,7 @@
 import { WD_LEGACY_STORAGE_KEYS, ensureStorageMigrated, readCourseAssetShard, writeCourseAssetShard, recordWrongQuestionAsset, updateSectionMasteryAsset } from './knowledge-storage.js';
 import { cleanAndSegmentCues, formatTimestamp, parseTimestampToSeconds, buildSeekHref, createSubtitleAvailabilityProber, sanitizeCompleteText } from './knowledge-vtt.js';
 import { buildSegmentIndex, verifyCitation, extractSegmentIdsFromText, normalizeSegmentId } from './knowledge-citations.js';
-import { WD_AI_STORAGE_KEYS, WD_AI_CHAT_TIMEOUT_MS, loadAiSettings, validateAiEndpoint, invokeAiChat, parseStrictJsonContent } from './knowledge-ai.js';
+import { WD_AI_STORAGE_KEYS, WD_AI_CHAT_TIMEOUT_MS, hasAiAuthConfigured, loadAiSettings, validateAiEndpoint, invokeAiChat, parseStrictJsonContent } from './knowledge-ai.js';
 
 export function sectionHasSubtitle(section) {
   if (!section) return false;
@@ -543,8 +543,8 @@ export async function askSectionQuestion({ win, courseTitle, courseId, section, 
     };
   }
   const cfg = settings || loadAiSettings(win);
-  if (!cfg?.apiKey?.trim()) {
-    return { ok: false, needsAiConfig: true, error: '需先配置 AI：请先点击「AI 设置」填写 Provider、Base URL 与 API Key。' };
+  if (!hasAiAuthConfigured(cfg)) {
+    return { ok: false, needsAiConfig: true, error: '需先配置 AI：请先点击「AI 配置」填写 Base URL 与 API Key。' };
   }
   try { validateAiEndpoint(cfg); } catch (err) {
     return { ok: false, needsAiConfig: true, error: `AI 配置无效（${err.message}），请检查「AI 设置」。` };
@@ -776,15 +776,15 @@ export async function generateSectionQuiz({ win, courseTitle, courseId, section,
   if (!forceRefresh) {
     const cached = loadSectionQuiz(win, courseId, sectionId);
     if (cached) {
-      const sameProvider = !cached.provider || !cfg?.provider || cached.provider === cfg.provider;
+      const sameBaseUrl = !cached.baseUrl || !cfg?.baseUrl || cached.baseUrl === cfg.baseUrl;
       const sameModel = !cached.model || !cfg?.model || cached.model === cfg.model;
-      if (!cfg?.apiKey?.trim() || (sameProvider && sameModel)) {
+      if (!hasAiAuthConfigured(cfg) || (sameBaseUrl && sameModel)) {
         return { ok: true, quiz: cached, fromCache: true };
       }
     }
   }
-  if (!cfg?.apiKey?.trim()) {
-    return { ok: false, needsAiConfig: true, error: '需先配置 AI：请先点击「AI 设置」填写 Provider、Base URL 与 API Key 后再使用「用 AI 出题」。' };
+  if (!hasAiAuthConfigured(cfg)) {
+    return { ok: false, needsAiConfig: true, error: '需先配置 AI：请先点击「AI 配置」填写 Base URL 与 API Key 后再使用「用 AI 出题」。' };
   }
   try { validateAiEndpoint(cfg); } catch (err) {
     return { ok: false, needsAiConfig: true, error: `AI 配置无效（${err.message}），请检查「AI 设置」。` };
@@ -806,7 +806,7 @@ export async function generateSectionQuiz({ win, courseTitle, courseId, section,
       cachedAt: Date.now(),
       sectionId,
       sectionTitle: section?.title || '当前课节',
-      provider: cfg.provider,
+      baseUrl: cfg.baseUrl,
       model: cfg.model,
       questions,
       attempt: { answers: {}, submitted: false, submittedAt: null },

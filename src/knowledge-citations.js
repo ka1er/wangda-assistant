@@ -392,16 +392,31 @@ export function verifyCitation(rawInput, indexOrCourseIndex, options = {}) {
   const timeCheck = wdKcitDetectRawTime(rawTimeCandidate);
 
   const checkTextMatch = (seg, sourceKind, verifiedSeconds) => {
-    const qNormLen = normalizeCitationCompareText(rawQuote).length;
-    const cNormLen = normalizeCitationCompareText(claimText).length;
+    const normQuote = normalizeCitationCompareText(rawQuote);
+    const normClaim = normalizeCitationCompareText(claimText);
+    const qNormLen = normQuote.length;
+    const cNormLen = normClaim.length;
     let textToCheck = '';
     let usedThreshold = quoteThreshold;
     let checkKind = 'none';
 
     if (qNormLen >= minQuoteCheckChars) {
       textToCheck = rawQuote;
-      usedThreshold = quoteThreshold;
-      checkKind = 'quote';
+      const quoteCopiesClaim = cNormLen >= minClaimCheckChars && (
+        normQuote === normClaim
+        || (
+          qNormLen >= Math.ceil(cNormLen * 0.7)
+          && Math.abs(qNormLen - cNormLen) <= Math.max(2, Math.round(cNormLen * 0.25))
+          && computeCitationLiteralOverlap(rawQuote, claimText).score >= 0.9
+        )
+      );
+      if (quoteCopiesClaim) {
+        usedThreshold = claimThreshold;
+        checkKind = 'claim';
+      } else {
+        usedThreshold = quoteThreshold;
+        checkKind = 'quote';
+      }
     } else if (cNormLen >= minClaimCheckChars) {
       textToCheck = claimText;
       usedThreshold = claimThreshold;
@@ -412,11 +427,26 @@ export function verifyCitation(rawInput, indexOrCourseIndex, options = {}) {
     let similarity = null;
     if (checkKind !== 'none') {
       const overlap = computeCitationLiteralOverlap(textToCheck, seg.text);
-      similarity = overlap.score;
-      if (overlap.score < usedThreshold) {
+      let effectiveScore = overlap.score;
+      // Allow cross-segment boundary match only when the cited segment itself has real anchor overlap
+      // AND joining an immediate neighbor strictly improves coverage over BOTH the cited segment and the neighbor alone.
+      if (effectiveScore < usedThreshold && overlap.score >= 0.12) {
+        const pairCandidates = [];
+        if (neighbors.prev?.text) pairCandidates.push({ neighborText: neighbors.prev.text, windowText: `${neighbors.prev.text} ${seg.text}` });
+        if (neighbors.next?.text) pairCandidates.push({ neighborText: neighbors.next.text, windowText: `${seg.text} ${neighbors.next.text}` });
+        for (const { neighborText, windowText } of pairCandidates) {
+          const neighborOverlap = computeCitationLiteralOverlap(textToCheck, neighborText);
+          const joined = computeCitationLiteralOverlap(textToCheck, windowText);
+          if (joined.score >= overlap.score + 0.08 && joined.score >= neighborOverlap.score + 0.08 && joined.score > effectiveScore) {
+            effectiveScore = joined.score;
+          }
+        }
+      }
+      similarity = effectiveScore;
+      if (effectiveScore < usedThreshold) {
         return wdKcitBuildUnverified({
           reasonCode: 'text_mismatch',
-          reason: `AI 引述与原字幕 ${seg.displayId} 原文严重不符（字面重合度 ${Math.round(overlap.score * 100)}% < 阈值 ${Math.round(usedThreshold * 100)}%）`,
+          reason: `AI 引述与原字幕 ${seg.displayId} 原文严重不符（字面重合度 ${Math.round(effectiveScore * 100)}% < 阈值 ${Math.round(usedThreshold * 100)}%）`,
           rawRef: normId ? normId.raw : (timeCheck.raw || seg.displayId),
           rawQuote: textToCheck,
           rawNote,
@@ -429,7 +459,7 @@ export function verifyCitation(rawInput, indexOrCourseIndex, options = {}) {
           excerpt: seg.text,
           prevSegment: neighbors.prev,
           nextSegment: neighbors.next,
-          similarity: overlap.score,
+          similarity: effectiveScore,
           threshold: usedThreshold,
         });
       }

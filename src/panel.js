@@ -2,9 +2,10 @@ import { isTaskComplete } from './queue.js';
 import { getStorageStatus } from './knowledge-storage.js';
 import { formatTimestamp, buildKnowledgeMarkdown, formatSubtitleDiagnosticsText, sanitizeCompleteText } from './knowledge-vtt.js';
 import { buildSegmentIndex, verifyCitation, tokenizeTextWithCitations, normalizeCitationCompareText } from './knowledge-citations.js';
-import { createKnowledgeService, getAiProviderPreset, resolveAiProtocol, normalizeAiBaseUrl, WD_AI_PRIVACY_NOTICE, WD_AI_PROVIDERS } from './knowledge-ai.js';
+import { createKnowledgeService, hasAiAuthConfigured, resolveAiProtocol, normalizeAiBaseUrl, WD_AI_PRIVACY_NOTICE } from './knowledge-ai.js';
 import { sectionHasSubtitle, loadSectionChat, saveSectionChat, createSectionChatSession, switchSectionChatSession, clearSectionChat, askSectionQuestion, loadSectionQuiz, saveSectionQuiz, gradeSectionQuiz, submitSectionQuizAttempt, generateSectionQuiz, buildWrongQuestionDeepDivePrompt, mountSectionGuideButtons, mountSubjectCourseGuideBadges, WD_NO_SUBTITLE_TOOLTIP, WD_PENDING_GUIDE_TOOLTIP } from './knowledge-tutor.js';
 import { renderKnowledgeMindmap } from './knowledge-map.js';
+import { createCmdiLogo } from './brand-logo.js';
 
 export function createPanel(win, controller, version, knowledge = null) {
   const document = win.document;
@@ -36,9 +37,9 @@ export function createPanel(win, controller, version, knowledge = null) {
   const element = (tag, text = '', parent = root) => { const node = document.createElement(tag); node.textContent = text; parent.append(node); return node; };
   element('style', [
     '/* Hallmark · checked: 2026-11-30 · genre: editorial (inferred) · shape: app screen · modes: light+dark · built: the project · redesign: polish · v2.0.0 */',
-    ':host{all:initial;color-scheme:light;--bg:#FAF8F4;--surface:#F2EFE8;--surface-2:#EAE5DB;--surface-hover:#E3DDD1;--border:#E3DDD2;--border-strong:#C9BFB0;--text:#1C1B19;--text-2:#4A453E;--text-3:#5D574E;--accent:#1E3A5F;--accent-hover:#152B47;--accent-ink:#FAF8F4;--accent-soft:#E9EEF4;--accent-border:rgba(30,58,95,.28);--accent-text:#1E3A5F;--select-bg:#F4EFE1;--select-border:#DFD5BC;--success:#246340;--success-soft:#EDF5F0;--success-border:rgba(36,99,64,.26);--warn:#A83A27;--warn-solid:#A83A27;--warn-ink:#FAF8F4;--warn-soft:#FBF1EE;--warn-border:#E8CEC6;--danger:#A83A27;--danger-solid:#A83A27;--danger-hover:#8C2E1E;--danger-ink:#FAF8F4;--danger-soft:#FBF1EE;--danger-border:#E8CEC6;--disabled-bg:#F2EFE8;--disabled-text:#787268;--disabled-border:#DDD6CA;--tip-bg:#1C1B19;--tip-text:#FAF8F4;--tip-border:rgba(250,248,244,.16);--tip-shadow:0 6px 16px rgba(28,27,25,.24);--backdrop:rgba(16,18,22,.56);--hover-tint:rgba(28,27,25,.05);--mark:#EFE0AE;--mark-text:#1C1B19;--cache:#5D574E;--cache-soft:#EAE5DB;--ring:#1E3A5F;--skeleton-base:#EAE5DB;--skeleton-shine:#F6F3EC;--space-3xs:2px;--space-2xs:4px;--space-xs:8px;--space-sm:12px;--space-md:16px;--space-lg:20px;--space-xl:24px;--dur-micro:120ms;--dur-short:200ms;--ease-out:cubic-bezier(.22,1,.36,1);--ease-in:cubic-bezier(.4,0,1,1);--radius-xs:2px;--radius-sm:3px;--radius-md:4px;--radius-lg:4px;--shadow-panel:0 8px 18px rgba(28,27,25,.14),0 1px 4px rgba(28,27,25,.08);--shadow-modal:0 12px 22px rgba(10,12,16,.32),0 2px 8px rgba(10,12,16,.14);--map-root-bg:#1E3A5F;--map-root-text:#FAF8F4;--map-branch-bg:#F2EFE8;--map-branch-border:#B8AEA0;--map-node-bg:#FAF8F4;--map-node-border:#D5CEC2;--map-text:#1C1B19;--map-link:#1E3A5F;--map-edge:#B8AEA0;--serif:"Songti SC","Noto Serif SC","Source Han Serif CN","STSong",Georgia,serif;--sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Monaco,monospace;color:var(--text);font:13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}',
-    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])){color-scheme:dark;--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-ink:#FAF8F4;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-solid:#B23F2B;--warn-ink:#FAF8F4;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-solid:#B23F2B;--danger-hover:#983423;--danger-ink:#FAF8F4;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--disabled-bg:#1F1D1A;--disabled-text:#9E968A;--disabled-border:rgba(236,232,223,.18);--tip-bg:#2E2B26;--tip-text:#FAF8F4;--tip-border:rgba(236,232,223,.26);--tip-shadow:0 8px 18px rgba(0,0,0,.48);--backdrop:rgba(8,9,11,.72);--hover-tint:rgba(236,232,223,.08);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:#9AC0E6;--skeleton-base:#26231F;--skeleton-shine:#312D28;--shadow-panel:0 10px 20px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.28);--shadow-modal:0 14px 22px rgba(0,0,0,.58),0 2px 8px rgba(0,0,0,.34);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}}',
-    ':host([data-theme="dark"]){color-scheme:dark;--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-ink:#FAF8F4;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-solid:#B23F2B;--warn-ink:#FAF8F4;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-solid:#B23F2B;--danger-hover:#983423;--danger-ink:#FAF8F4;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--disabled-bg:#1F1D1A;--disabled-text:#9E968A;--disabled-border:rgba(236,232,223,.18);--tip-bg:#2E2B26;--tip-text:#FAF8F4;--tip-border:rgba(236,232,223,.26);--tip-shadow:0 8px 18px rgba(0,0,0,.48);--backdrop:rgba(8,9,11,.72);--hover-tint:rgba(236,232,223,.08);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:#9AC0E6;--skeleton-base:#26231F;--skeleton-shine:#312D28;--shadow-panel:0 10px 20px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.28);--shadow-modal:0 14px 22px rgba(0,0,0,.58),0 2px 8px rgba(0,0,0,.34);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}',
+    ':host{all:initial;color-scheme:light;--bg:#FAF8F4;--surface:#F2EFE8;--surface-2:#EAE5DB;--surface-hover:#E3DDD1;--border:#E3DDD2;--border-strong:#C9BFB0;--text:#1C1B19;--text-2:#4A453E;--text-3:#5D574E;--accent:#1E3A5F;--accent-hover:#152B47;--accent-ink:#FAF8F4;--accent-soft:#E9EEF4;--accent-border:rgba(30,58,95,.28);--accent-text:#1E3A5F;--cmdi-green:#8EC320;--cmdi-blue:#0086D0;--select-bg:#F4EFE1;--select-border:#DFD5BC;--success:#246340;--success-soft:#EDF5F0;--success-border:rgba(36,99,64,.26);--warn:#A83A27;--warn-solid:#A83A27;--warn-ink:#FAF8F4;--warn-soft:#FBF1EE;--warn-border:#E8CEC6;--danger:#A83A27;--danger-solid:#A83A27;--danger-hover:#8C2E1E;--danger-ink:#FAF8F4;--danger-soft:#FBF1EE;--danger-border:#E8CEC6;--disabled-bg:#F2EFE8;--disabled-text:#787268;--disabled-border:#DDD6CA;--tip-bg:#1C1B19;--tip-text:#FAF8F4;--tip-border:rgba(250,248,244,.16);--tip-shadow:0 6px 16px rgba(28,27,25,.24);--backdrop:rgba(16,18,22,.56);--hover-tint:rgba(28,27,25,.05);--mark:#EFE0AE;--mark-text:#1C1B19;--cache:#5D574E;--cache-soft:#EAE5DB;--ring:#1E3A5F;--skeleton-base:#EAE5DB;--skeleton-shine:#F6F3EC;--space-3xs:2px;--space-2xs:4px;--space-xs:8px;--space-sm:12px;--space-md:16px;--space-lg:20px;--space-xl:24px;--dur-micro:120ms;--dur-short:200ms;--ease-out:cubic-bezier(.22,1,.36,1);--ease-in:cubic-bezier(.4,0,1,1);--radius-xs:2px;--radius-sm:3px;--radius-md:4px;--radius-lg:4px;--shadow-panel:0 8px 18px rgba(28,27,25,.14),0 1px 4px rgba(28,27,25,.08);--shadow-modal:0 12px 22px rgba(10,12,16,.32),0 2px 8px rgba(10,12,16,.14);--map-root-bg:#1E3A5F;--map-root-text:#FAF8F4;--map-branch-bg:#F2EFE8;--map-branch-border:#B8AEA0;--map-node-bg:#FAF8F4;--map-node-border:#D5CEC2;--map-text:#1C1B19;--map-link:#1E3A5F;--map-edge:#B8AEA0;--serif:"Songti SC","Noto Serif SC","Source Han Serif CN","STSong",Georgia,serif;--sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Monaco,monospace;color:var(--text);font:13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}',
+    '@media (prefers-color-scheme:dark){:host(:not([data-theme="light"])){color-scheme:dark;--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-ink:#FAF8F4;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--cmdi-green:#9FD43B;--cmdi-blue:#4BB4F5;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-solid:#B23F2B;--warn-ink:#FAF8F4;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-solid:#B23F2B;--danger-hover:#983423;--danger-ink:#FAF8F4;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--disabled-bg:#1F1D1A;--disabled-text:#9E968A;--disabled-border:rgba(236,232,223,.18);--tip-bg:#2E2B26;--tip-text:#FAF8F4;--tip-border:rgba(236,232,223,.26);--tip-shadow:0 8px 18px rgba(0,0,0,.48);--backdrop:rgba(8,9,11,.72);--hover-tint:rgba(236,232,223,.08);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:#9AC0E6;--skeleton-base:#26231F;--skeleton-shine:#312D28;--shadow-panel:0 10px 20px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.28);--shadow-modal:0 14px 22px rgba(0,0,0,.58),0 2px 8px rgba(0,0,0,.34);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}}',
+    ':host([data-theme="dark"]){color-scheme:dark;--bg:#181715;--surface:#201E1B;--surface-2:#282521;--surface-hover:#312D28;--border:rgba(236,232,223,.13);--border-strong:rgba(236,232,223,.26);--text:#ECE8DF;--text-2:#C9C2B6;--text-3:#ADA598;--accent:#2C507A;--accent-hover:#386294;--accent-ink:#FAF8F4;--accent-soft:rgba(123,163,204,.14);--accent-border:rgba(154,192,230,.34);--accent-text:#9AC0E6;--cmdi-green:#9FD43B;--cmdi-blue:#4BB4F5;--select-bg:rgba(239,224,174,.10);--select-border:rgba(239,224,174,.24);--success:#6BC490;--success-soft:rgba(107,196,144,.12);--success-border:rgba(107,196,144,.28);--warn:#E28572;--warn-solid:#B23F2B;--warn-ink:#FAF8F4;--warn-soft:rgba(226,133,114,.12);--warn-border:rgba(226,133,114,.30);--danger:#E28572;--danger-solid:#B23F2B;--danger-hover:#983423;--danger-ink:#FAF8F4;--danger-soft:rgba(226,133,114,.14);--danger-border:rgba(226,133,114,.34);--disabled-bg:#1F1D1A;--disabled-text:#9E968A;--disabled-border:rgba(236,232,223,.18);--tip-bg:#2E2B26;--tip-text:#FAF8F4;--tip-border:rgba(236,232,223,.26);--tip-shadow:0 8px 18px rgba(0,0,0,.48);--backdrop:rgba(8,9,11,.72);--hover-tint:rgba(236,232,223,.08);--mark:rgba(224,189,102,.28);--mark-text:#FAF6EC;--cache:#BEB7AA;--cache-soft:#282521;--ring:#9AC0E6;--skeleton-base:#26231F;--skeleton-shine:#312D28;--shadow-panel:0 10px 20px rgba(0,0,0,.44),0 1px 4px rgba(0,0,0,.28);--shadow-modal:0 14px 22px rgba(0,0,0,.58),0 2px 8px rgba(0,0,0,.34);--map-root-bg:#2C507A;--map-root-text:#FAF8F4;--map-branch-bg:#26231F;--map-branch-border:rgba(236,232,223,.26);--map-node-bg:#1D1B18;--map-node-border:rgba(236,232,223,.18);--map-text:#ECE8DF;--map-link:#9AC0E6;--map-edge:rgba(236,232,223,.30)}',
     '*{box-sizing:border-box}[hidden]{display:none!important}::selection{background:var(--mark);color:var(--mark-text)}button,input,select{font:inherit;caret-color:var(--accent-text)}',
     '@keyframes wdSheetIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}',
     '@keyframes wdMarginFade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}',
@@ -57,9 +58,10 @@ export function createPanel(win, controller, version, knowledge = null) {
     'button.danger-confirm{background:var(--danger-solid);color:var(--danger-ink);border-color:var(--danger-solid)}button.danger-confirm:hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}button.danger-confirm:disabled{background:var(--disabled-bg);color:var(--disabled-text);border-color:var(--disabled-border);cursor:not-allowed}',
     'button.ghost{background:transparent;border-color:transparent;color:var(--text-2)}button.ghost:hover:not(:disabled){background:var(--surface);color:var(--text)}button.ghost:disabled{background:transparent;color:var(--disabled-text);border-color:transparent;cursor:not-allowed}',
     'section{width:360px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;max-height:calc(100dvh - 32px);background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-panel);overflow:hidden}',
+    'section:not([data-collapsed="true"]){height:min(640px,calc(100dvh - 32px))}section[data-collapsed="true"]{height:auto}',
     'header{flex-shrink:0;padding:var(--space-sm) var(--space-md) var(--space-xs);background:var(--bg);color:var(--text);border-bottom:1px solid var(--border)}',
     'section[data-collapsed="true"] header{border-bottom:0;padding-bottom:var(--space-sm)}',
-    'header strong{font-family:var(--serif);font-size:14.5px;font-weight:700;letter-spacing:-0.01em;color:var(--text)}.brand-wrap{display:flex;align-items:center;gap:var(--space-xs)}.brand-dot{width:7px;height:7px;border-radius:999px;background:var(--text-3);flex-shrink:0;transition:background var(--dur-short) var(--ease-out)}',
+    'header strong{font-family:var(--serif);font-size:14.5px;font-weight:700;letter-spacing:-0.01em;color:var(--text);white-space:nowrap}.brand-wrap{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden}.brand-cmdi-logo{height:18px;width:auto;aspect-ratio:1700/309;display:block;flex-shrink:0}.brand-sep{width:1px;height:14px;background:var(--border-strong);flex-shrink:0}.brand-dot{width:7px;height:7px;border-radius:999px;background:var(--text-3);flex-shrink:0;transition:background var(--dur-short) var(--ease-out)}.headline>.row{flex-shrink:0}',
     'section[data-status="running"] .brand-dot{background:var(--success)}section[data-status="attention"] .brand-dot{background:var(--warn)}',
     '.panel-nav{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);padding:0 var(--space-md);background:var(--surface);color:var(--text);border-bottom:1px solid var(--border)}',
     '.panel-tabs{display:flex;align-items:center;gap:var(--space-md);width:100%}',
@@ -158,18 +160,6 @@ export function createPanel(win, controller, version, knowledge = null) {
     '.ai-field-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap}',
     '.ai-field-label{font-size:12px;font-weight:500;color:var(--text-2);margin:0;display:inline-flex;align-items:center;gap:var(--space-2xs)}',
     '.ai-proto-chip{font-size:11.5px;font-weight:500;color:var(--text-3)}',
-    '.ai-req-tag{font-size:11px;font-weight:600;color:var(--warn)}',
-    '.ai-cors-card{padding:var(--space-3xs) 0;border:0;background:transparent;display:flex;flex-direction:column;gap:var(--space-3xs);margin-top:var(--space-3xs)}',
-    '.ai-cors-card[data-cors="relay-needed"],.ai-cors-card[data-cors="proxy-or-relay"]{padding:var(--space-2xs) 0 var(--space-2xs) var(--space-xs);border-left:2px solid var(--warn)}',
-    '.ai-cors-card[data-cors="custom"],.ai-cors-card[data-cors="local"]{padding:var(--space-2xs) 0 var(--space-2xs) var(--space-xs);border-left:2px solid var(--border-strong)}',
-    '.ai-cors-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap}',
-    '.ai-cors-badge{font-size:11.5px;font-weight:500;color:var(--text-3)}',
-    '.ai-cors-card[data-cors="direct"] .ai-cors-badge{color:var(--text-3)}',
-    '.ai-cors-card[data-cors="relay-needed"] .ai-cors-badge,.ai-cors-card[data-cors="proxy-or-relay"] .ai-cors-badge{color:var(--warn);font-weight:600}',
-    '.ai-cors-card[data-cors="custom"] .ai-cors-badge,.ai-cors-card[data-cors="local"] .ai-cors-badge{color:var(--text-2)}',
-    '.ai-cors-endpoint{display:none}',
-    '.ai-note{display:block;margin:0;font-size:11.5px;line-height:1.45;color:var(--text-3)}',
-    '.ai-cors-card[data-cors="direct"] .ai-note{display:none}',
     '.ai-key-box{display:flex;align-items:center;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg);transition:border-color var(--dur-micro) var(--ease-out);overflow:hidden}',
     '.ai-key-box:hover{border-color:var(--accent)}',
     '.ai-key-box:focus-within{border-color:var(--accent);outline:2px solid var(--ring);outline-offset:-2px}',
@@ -198,13 +188,13 @@ export function createPanel(win, controller, version, knowledge = null) {
     '.ai-model-search-bar{display:flex;align-items:center;gap:var(--space-xs);padding:var(--space-xs);border-bottom:1px solid var(--border);background:var(--surface)}',
     '.ai-model-search-bar input{flex:1;min-width:0;min-height:26px;padding:var(--space-2xs) var(--space-xs);font-size:12px}',
     '.ai-model-count{font-size:11px;color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}',
-    '.ai-model-list{max-height:176px;overflow-y:auto;padding:var(--space-2xs);display:flex;flex-direction:column;gap:var(--space-3xs);overscroll-behavior:contain}',
-    '.ai-model-option{width:100%;min-height:28px;padding:var(--space-2xs) var(--space-xs);border:1px solid transparent;border-radius:var(--radius-xs);background:transparent;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);text-align:left;font-weight:400}',
+    '.ai-model-list{max-height:224px;overflow-y:auto;padding:var(--space-2xs);display:flex;flex-direction:column;gap:var(--space-2xs);overscroll-behavior:contain}',
+    '.ai-model-option{width:100%;height:auto;min-height:38px;flex-shrink:0;padding:6px var(--space-xs);border:1px solid transparent;border-radius:var(--radius-xs);background:transparent;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);text-align:left;font-weight:400;line-height:1.35;white-space:normal}',
     '.ai-model-option:hover:not(:disabled),.ai-model-option[data-focused="true"]{background:var(--surface);border-color:var(--border)}',
     '.ai-model-option[aria-selected="true"]{background:var(--select-bg);border-color:var(--select-border);color:var(--accent-text)}',
-    '.ai-model-opt-main{display:flex;flex-direction:column;gap:var(--space-3xs);min-width:0;flex:1}',
-    '.ai-model-opt-id{font-family:var(--mono);font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-    '.ai-model-opt-sub{font-size:11px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.ai-model-opt-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;line-height:1.3}',
+    '.ai-model-opt-id{font-family:var(--mono);font-size:12px;font-weight:500;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.ai-model-opt-sub{font-size:11px;line-height:1.25;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.ai-model-opt-tag{font-size:11px;padding:0 var(--space-2xs);border-radius:var(--radius-xs);background:var(--surface);border:1px solid var(--border);color:var(--text-3);flex-shrink:0}',
     '.ai-model-opt-check{font-size:12px;font-weight:700;color:var(--accent-text);flex-shrink:0}',
     '.ai-model-empty{padding:var(--space-sm) var(--space-xs);text-align:center;font-size:12px;color:var(--text-3);display:flex;flex-direction:column;gap:var(--space-xs);align-items:center}',
@@ -238,7 +228,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     '.kg-backdrop{position:fixed;inset:0;z-index:2147483646;background:var(--backdrop);display:flex;align-items:center;justify-content:center;padding:var(--space-lg)}',
     '.kg-dialog{position:relative;width:min(1120px,94vw);max-width:100%;height:min(760px,88dvh);display:flex;flex-direction:column;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow-modal);overflow:hidden;animation:wdSheetIn var(--dur-short) var(--ease-out)}',
     '.kg-head{flex-shrink:0;padding:var(--space-md) var(--space-xl) 0;background:var(--bg);color:var(--text);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:var(--space-xs)}',
-    '.kg-head-top{display:flex;align-items:center;justify-content:space-between;gap:var(--space-md)}',
+    '.kg-head-top{display:flex;align-items:center;justify-content:space-between;gap:var(--space-md)}.kg-cmdi-logo{height:22px;width:auto;aspect-ratio:1700/309;display:block;flex-shrink:0}.kg-brand-sep{height:18px}',
     '.kg-title-wrap{display:flex;align-items:baseline;gap:var(--space-xs);min-width:0;flex:1;flex-wrap:wrap}',
     '.kg-title-wrap h2{margin:0;font-family:var(--serif);font-size:19px;font-weight:700;color:var(--text);line-height:1.3;white-space:normal;text-wrap:balance;overflow-wrap:break-word;min-width:0}',
     '.kg-head-controls{display:flex;align-items:center;gap:var(--space-xs);flex-shrink:0}',
@@ -299,7 +289,8 @@ export function createPanel(win, controller, version, knowledge = null) {
     '.kg-card{border:0;border-top:1px solid var(--border);border-radius:0;padding:var(--space-md) 0 var(--space-2xs);background:transparent;box-shadow:none}.kg-card:first-child,.kg-source-callout+.kg-card{border-top:0;padding-top:0}',
     '.kg-card-course{border-top:0;padding-top:0}',
     '.kg-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-sm);padding-bottom:var(--space-xs);border-bottom:1px solid var(--border);margin-bottom:var(--space-sm)}',
-    '.kg-card-head h3{margin:0;font-family:var(--serif);font-size:16.5px;font-weight:700;color:var(--text);letter-spacing:-0.01em;line-height:1.35;text-wrap:balance;overflow-wrap:break-word;min-width:0}',
+    '.kg-card-head h3{flex:1;margin:0;font-family:var(--serif);font-size:16.5px;font-weight:700;color:var(--text);letter-spacing:-0.01em;line-height:1.35;text-wrap:balance;overflow-wrap:break-word;min-width:0}',
+    '[data-kg-quiz-item] .kg-card-head h3{text-wrap:wrap;font-size:15px;line-height:1.55}',
     '.kg-card-head-right{display:inline-flex;align-items:center;gap:var(--space-sm);flex-shrink:0;flex-wrap:wrap;font-size:12px;color:var(--text-3)}',
     '.kg-sec-fallback-note{margin:0 0 var(--space-sm);padding:var(--space-xs) var(--space-sm);border-left:2px solid var(--warn);background:var(--warn-soft);color:var(--warn);font-size:12px;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:var(--space-xs);flex-wrap:wrap}',
     '.kg-one-line{margin:0 0 var(--space-sm);padding:0;border:0;background:transparent;font-size:14px;color:var(--text);font-weight:400;line-height:1.72;white-space:normal;overflow-wrap:break-word}',
@@ -408,9 +399,9 @@ export function createPanel(win, controller, version, knowledge = null) {
     '.wd-toast-actions{display:inline-flex;align-items:center;gap:var(--space-2xs);flex-shrink:0}',
     '.ai-storage-warn{font-size:12px;line-height:1.5;color:var(--warn);background:var(--warn-soft);border-left:2px solid var(--warn);padding:var(--space-xs) var(--space-sm);margin:0 0 var(--space-xs)}',
     '@media (max-width:860px){.kg-backdrop{padding:var(--space-xs)}.kg-dialog{width:100%;height:min(94dvh,880px)}.kg-head{padding:var(--space-sm) var(--space-md) 0}.kg-head-top,.kg-head-row2{gap:var(--space-xs)}.kg-tabs{gap:var(--space-sm);max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}.kg-tabs::-webkit-scrollbar{display:none}.kg-tabs button{margin-bottom:0}.kg-banner{padding:var(--space-xs) var(--space-md)}.kg-workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.25fr) minmax(220px,.75fr)}.kg-body{border-right:0;border-bottom:1px solid var(--border)}.kg-scroll{padding:var(--space-md)}.kg-source-callout{margin:calc(-1 * var(--space-md)) calc(-1 * var(--space-md)) 0;padding:var(--space-xs) var(--space-md)}.kg-margin-evidence{max-height:46%;padding:var(--space-sm) var(--space-md)}.kg-qa-bar{padding:var(--space-xs) var(--space-md) var(--space-2xs)}.kg-qa-thread{padding:var(--space-2xs) var(--space-md) var(--space-xs)}.kg-qa-input-row{padding:var(--space-xs) var(--space-md)}.kg-sec-picker{min-width:120px;max-width:180px}}',
-    '@media (max-width:540px){.kg-backdrop{padding:0}.kg-dialog{height:100dvh;border-radius:0;border:0}.kg-head-top{flex-wrap:wrap}.kg-title-wrap h2{font-size:16px}.kg-head-controls{margin-left:auto}.kg-kp-text{min-width:0}.kg-margin-label-row{flex-wrap:wrap}.kg-qa-bar-sub{flex-wrap:wrap}}',
+    '@media (max-width:540px){.kg-backdrop{padding:0}.kg-dialog{height:100dvh;border-radius:0;border:0}.kg-head-top{flex-wrap:wrap}.kg-cmdi-logo{height:18px}.kg-title-wrap h2{font-size:16px}.kg-head-controls{margin-left:auto}.kg-kp-text{min-width:0}.kg-margin-label-row{flex-wrap:wrap}.kg-qa-bar-sub{flex-wrap:wrap}}',
   ].join(''));
-  const shell = element('section'); shell.setAttribute('aria-label', '网大助手');
+  const shell = element('section'); shell.setAttribute('aria-label', '网大助手'); shell.dataset.collapsed = 'true';
   element('style', [
     '.task-head{display:flex;align-items:flex-start;gap:var(--space-xs)}.task-head h3{flex:1;min-width:0}.sort-actions{display:flex;gap:var(--space-2xs);flex-shrink:0;opacity:.62;transition:opacity var(--dur-micro) var(--ease-out)}article:hover .sort-actions,article:focus-within .sort-actions{opacity:1}.sort-actions button{min-width:24px;min-height:24px;padding:var(--space-3xs) var(--space-2xs);font-size:11px;line-height:1;border-radius:var(--radius-xs);border-color:var(--border);color:var(--text-2)}.sort-handle{cursor:grab}.sort-handle:active{cursor:grabbing}article[data-drop=before]{border-top:2px solid var(--accent)}article[data-drop=after]{border-bottom:2px solid var(--accent)}article[data-dragging]{opacity:.55}',
     '.filter-input{margin:0}',
@@ -423,6 +414,8 @@ export function createPanel(win, controller, version, knowledge = null) {
   const header = element('header', '', shell);
   const headline = element('div', '', header); headline.className = 'headline';
   const title = element('div', '', headline); title.className = 'brand-wrap';
+  title.append(createCmdiLogo(document, 'brand-cmdi-logo'));
+  const brandSep = element('span', '', title); brandSep.className = 'brand-sep'; brandSep.setAttribute('aria-hidden', 'true');
   element('span', '', title).className = 'brand-dot';
   element('strong', '网大助手', title);
   const headerButtons = element('div', '', headline); headerButtons.className = 'row';
@@ -611,7 +604,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   guidesFilter.addEventListener('input', () => renderGuidesPane());
   const guidesList = element('div', '', guidesPane); guidesList.className = 'guides-list'; guidesList.dataset.guidesList = '';
 
-  // Tab 3 Pane: AI 配置 (独立一屏，默认只显 4 项，Base URL 与请求通道收进高级选项)
+  // Tab 3 Pane: AI 配置 (独立一屏，直填 Base URL、API Key 与模型；接口协议与请求通道收进高级选项)
   const aiPane = element('div', '', body); aiPane.className = 'panel-pane'; aiPane.dataset.panelPane = 'ai'; aiPane.hidden = true;
 
   // Tab 4 Pane: 设置 (外观主题 + 诊断与版本)
@@ -667,20 +660,14 @@ export function createPanel(win, controller, version, knowledge = null) {
 
   const aiFormStack = element('div', '', aiGroup); aiFormStack.className = 'ai-form-stack';
 
-  // 1. Provider selector + CORS direct-connection card
-  const aiProviderField = element('div', '', aiFormStack); aiProviderField.className = 'ai-field';
-  const aiProviderHead = element('div', '', aiProviderField); aiProviderHead.className = 'ai-field-head';
-  const aiProviderLabel = element('label', '服务商 (Provider)', aiProviderHead); aiProviderLabel.className = 'ai-field-label';
-  const aiProtoChip = element('span', 'OpenAI 兼容', aiProviderHead); aiProtoChip.className = 'ai-proto-chip'; aiProtoChip.dataset.aiProtoChip = '';
-  const aiProvider = element('select', '', aiProviderField); aiProvider.name = 'ai-provider'; aiProvider.id = 'wd-ai-provider'; aiProviderLabel.htmlFor = aiProvider.id;
-  for (const preset of (kg.providers || WD_AI_PROVIDERS)) {
-    const opt = element('option', preset.label, aiProvider); opt.value = preset.id;
-  }
-  const aiCorsCard = element('div', '', aiProviderField); aiCorsCard.className = 'ai-cors-card'; aiCorsCard.dataset.aiCorsCard = ''; aiCorsCard.dataset.cors = 'direct';
-  const aiCorsHead = element('div', '', aiCorsCard); aiCorsHead.className = 'ai-cors-head';
-  const aiCorsBadge = element('span', '', aiCorsHead); aiCorsBadge.className = 'ai-cors-badge'; aiCorsBadge.dataset.aiCorsBadge = '';
-  const aiCorsEndpoint = element('span', '', aiCorsHead); aiCorsEndpoint.className = 'ai-cors-endpoint';
-  const aiProviderNote = element('small', '', aiCorsCard); aiProviderNote.className = 'ai-note'; aiProviderNote.dataset.aiProviderNote = '';
+  // 1. Base URL (top-level direct input + auto-detected protocol chip)
+  const aiBaseUrlField = element('div', '', aiFormStack); aiBaseUrlField.className = 'ai-field';
+  const aiBaseUrlHead = element('div', '', aiBaseUrlField); aiBaseUrlHead.className = 'ai-field-head';
+  const aiBaseUrlLabel = element('label', 'Base URL', aiBaseUrlHead); aiBaseUrlLabel.className = 'ai-field-label';
+  const aiProtoChip = element('span', 'OpenAI 兼容', aiBaseUrlHead); aiProtoChip.className = 'ai-proto-chip'; aiProtoChip.dataset.aiProtoChip = '';
+  const aiBaseUrl = element('input', '', aiBaseUrlField); aiBaseUrl.type = 'text'; aiBaseUrl.className = 'ai-url-input'; aiBaseUrl.name = 'ai-base-url'; aiBaseUrl.id = 'wd-ai-base-url'; aiBaseUrlLabel.htmlFor = aiBaseUrl.id;
+  aiBaseUrl.autocomplete = 'off'; aiBaseUrl.spellcheck = false; aiBaseUrl.placeholder = 'https://api.openai.com/v1（支持任意 OpenAI 兼容或中转地址）';
+  const aiBaseUrlError = element('p', '', aiBaseUrlField); aiBaseUrlError.className = 'ai-field-error'; aiBaseUrlError.id = 'wd-ai-base-url-error'; aiBaseUrlError.dataset.aiBaseUrlError = ''; aiBaseUrlError.hidden = true;
 
   // 2. API Key (integrated password box + pure-CSS eye visibility toggle)
   const aiKeyField = element('div', '', aiFormStack); aiKeyField.className = 'ai-field';
@@ -688,7 +675,7 @@ export function createPanel(win, controller, version, knowledge = null) {
   const aiKeyLabel = element('label', 'API Key', aiKeyHead); aiKeyLabel.className = 'ai-field-label';
   const aiKeyBox = element('div', '', aiKeyField); aiKeyBox.className = 'ai-key-box';
   const aiApiKey = element('input', '', aiKeyBox); aiApiKey.type = 'password'; aiApiKey.name = 'ai-api-key'; aiApiKey.id = 'wd-ai-api-key'; aiKeyLabel.htmlFor = aiApiKey.id;
-  aiApiKey.autocomplete = 'off'; aiApiKey.spellcheck = false; aiApiKey.placeholder = '输入对应服务商的 API Key（留空为零 AI 档）';
+  aiApiKey.autocomplete = 'off'; aiApiKey.spellcheck = false; aiApiKey.placeholder = '输入 API Key（留空为零 AI 本地摘要档）';
   const aiToggleKey = element('button', '', aiKeyBox);
   aiToggleKey.type = 'button';
   aiToggleKey.className = 'ai-icon-btn';
@@ -760,18 +747,21 @@ export function createPanel(win, controller, version, knowledge = null) {
   element('span', '学完课程后自动生成 AI 精读', aiAutoGenLabel);
   element('small', '默认关闭（学习时仅静默保存原字幕与本地讲义，0 token）；开启后消耗上方模型额度。', aiAutoGenBox).className = 'muted';
 
-  // 5. Advanced Fold (Base URL + Transport — auto-opens on custom provider or URL error)
+  // 5. Advanced Fold (Protocol override + Transport)
   const aiAdvanced = element('details', '', aiFormStack); aiAdvanced.className = 'ai-advanced'; aiAdvanced.dataset.aiAdvanced = '';
-  element('summary', '高级选项 · Base URL 与请求通道', aiAdvanced);
+  element('summary', '高级选项 · 接口协议与请求通道', aiAdvanced);
   const aiAdvancedBody = element('div', '', aiAdvanced); aiAdvancedBody.className = 'ai-advanced-body';
-  const aiBaseUrlField = element('div', '', aiAdvancedBody); aiBaseUrlField.className = 'ai-field';
-  const aiBaseUrlHead = element('div', '', aiBaseUrlField); aiBaseUrlHead.className = 'ai-field-head';
-  const aiBaseUrlLabel = element('label', 'Base URL', aiBaseUrlHead); aiBaseUrlLabel.className = 'ai-field-label';
-  const aiBaseUrlTag = element('span', '可改填中转地址', aiBaseUrlHead); aiBaseUrlTag.className = 'muted'; aiBaseUrlTag.dataset.aiBaseUrlTag = '';
-  const aiBaseUrl = element('input', '', aiBaseUrlField); aiBaseUrl.type = 'text'; aiBaseUrl.className = 'ai-url-input'; aiBaseUrl.name = 'ai-base-url'; aiBaseUrl.id = 'wd-ai-base-url'; aiBaseUrlLabel.htmlFor = aiBaseUrl.id;
-  aiBaseUrl.spellcheck = false;
-  aiBaseUrl.placeholder = 'https://api.deepseek.com/v1';
-  const aiBaseUrlError = element('p', '', aiBaseUrlField); aiBaseUrlError.className = 'ai-field-error'; aiBaseUrlError.id = 'wd-ai-base-url-error'; aiBaseUrlError.dataset.aiBaseUrlError = ''; aiBaseUrlError.hidden = true;
+  const aiProtocolField = element('div', '', aiAdvancedBody); aiProtocolField.className = 'ai-field';
+  const aiProtocolLabel = element('label', '接口协议', aiProtocolField); aiProtocolLabel.className = 'ai-field-label';
+  const aiProtocol = element('select', '', aiProtocolField); aiProtocol.name = 'ai-protocol'; aiProtocol.id = 'wd-ai-protocol'; aiProtocolLabel.htmlFor = aiProtocol.id;
+  for (const [val, txt] of [
+    ['auto', '自动识别（按 Base URL 判断，默认 OpenAI 兼容）'],
+    ['openai', 'OpenAI 兼容（/chat/completions）'],
+    ['anthropic', 'Anthropic 原生（/messages）'],
+    ['gemini', 'Gemini 原生（:generateContent）'],
+  ]) {
+    const opt = element('option', txt, aiProtocol); opt.value = val;
+  }
   const aiTransportLabel = element('label', '请求通道', aiAdvancedBody); aiTransportLabel.className = 'ai-field-label';
   const aiTransport = element('select', '', aiAdvancedBody); aiTransport.name = 'ai-transport'; aiTransport.id = 'wd-ai-transport'; aiTransportLabel.htmlFor = aiTransport.id;
   for (const [val, txt] of [['auto', '自动 (优先 GM_xmlhttpRequest → 回退 fetch)'], ['gm', '仅 GM_xmlhttpRequest（绕过浏览器 CORS）'], ['fetch', '仅页面 fetch（需端点放行 CORS）']]) {
@@ -790,13 +780,12 @@ export function createPanel(win, controller, version, knowledge = null) {
   let aiDropdownFocusedIdx = -1;
   let aiFetchingModels = false;
   let aiTestingConnection = false;
-  let aiLastProviderId = null;
 
   const readAiFormValues = () => ({
-    provider: aiProvider.value,
     baseUrl: aiBaseUrl.value.trim(),
     model: aiModel.value.trim(),
     apiKey: aiApiKey.value.trim(),
+    protocol: aiProtocol.value,
     transport: aiTransport.value,
     autoGenerateOnLearn: aiAutoGen.checked,
   });
@@ -816,15 +805,18 @@ export function createPanel(win, controller, version, knowledge = null) {
 
   const renderAiTestPlaceholder = () => {
     const vals = readAiFormValues();
-    const preset = getAiProviderPreset(vals.provider);
+    const hasAuth = hasAiAuthConfigured(vals);
     aiTestResult.replaceChildren();
     delete aiTestResult.dataset.tone;
-    if (preset?.requiresApiKey && !vals.apiKey) {
+    if (!vals.baseUrl && !vals.apiKey) {
       setAiConnBadge('unconfigured', '未配置');
-      element('div', '未填写 API Key（当前为零 AI 本地摘要档）。填好 Key 后可点「获取模型」与「测试连接」。', aiTestResult).className = 'ai-test-detail';
+      element('div', '未配置 AI 接口（当前为零 AI 本地摘要档）。填入 Base URL 与 API Key 后可点「获取模型」与「测试连接」。', aiTestResult).className = 'ai-test-detail';
     } else if (!vals.baseUrl) {
       setAiConnBadge('idle', '待配置');
       element('div', '请先填写 Base URL 后再测试连接。', aiTestResult).className = 'ai-test-detail';
+    } else if (!hasAuth) {
+      setAiConnBadge('unconfigured', '未配置');
+      element('div', '未填写 API Key（当前为零 AI 本地摘要档）。填好 Key 后可点「获取模型」与「测试连接」。', aiTestResult).className = 'ai-test-detail';
     } else if (!vals.model) {
       setAiConnBadge('idle', '待检测');
       element('div', '尚未选择模型。点「测试连接」将先验证端点与 Key 连通性，建议先「获取模型」选取具体模型。', aiTestResult).className = 'ai-test-detail';
@@ -842,20 +834,10 @@ export function createPanel(win, controller, version, knowledge = null) {
 
   const validateAiBaseUrlField = () => {
     const vals = readAiFormValues();
-    const isCustom = vals.provider === 'custom';
-    aiBaseUrlTag.textContent = isCustom ? '必填' : '可改填中转地址';
-    aiBaseUrlTag.className = isCustom ? 'ai-req-tag' : 'muted';
     if (!vals.baseUrl) {
-      if (isCustom) {
-        aiBaseUrlError.textContent = '自定义模式必须填写 Base URL（如 https://your-relay.example/v1）';
-        aiBaseUrlError.hidden = false;
-        aiBaseUrl.setAttribute('aria-invalid', 'true');
-        aiBaseUrl.setAttribute('aria-describedby', aiBaseUrlError.id);
-      } else {
-        aiBaseUrlError.hidden = true;
-        aiBaseUrl.removeAttribute('aria-invalid');
-        aiBaseUrl.removeAttribute('aria-describedby');
-      }
+      aiBaseUrlError.hidden = true;
+      aiBaseUrl.removeAttribute('aria-invalid');
+      aiBaseUrl.removeAttribute('aria-describedby');
       return false;
     }
     try {
@@ -873,19 +855,11 @@ export function createPanel(win, controller, version, knowledge = null) {
     }
   };
 
-  const syncProviderMetaUi = () => {
+  const syncEndpointMetaUi = () => {
     const vals = readAiFormValues();
-    const preset = getAiProviderPreset(vals.provider);
     const proto = resolveAiProtocol(vals);
     aiProtoChip.textContent = protoLabelOf(proto);
-    aiCorsCard.dataset.cors = preset?.corsMode || 'custom';
-    const prefix = preset?.corsMode === 'direct' ? '✓ ' : '';
-    aiCorsBadge.textContent = `${prefix}${preset?.corsBadge || '自定义端点'}`;
-    aiCorsEndpoint.textContent = preset?.modelsEndpointHint || '';
-    aiProviderNote.textContent = preset?.note || '';
-    aiBaseUrl.placeholder = preset?.baseUrl || 'https://your-openai-compatible-relay.example/v1';
-    const urlValid = validateAiBaseUrlField();
-    if (vals.provider === 'custom' || !urlValid) aiAdvanced.open = true;
+    validateAiBaseUrlField();
   };
 
   const showAiModelsFeedback = ({ tone = 'info', title = '', hint = '', allowManualFocus = false } = {}) => {
@@ -1009,7 +983,7 @@ export function createPanel(win, controller, version, knowledge = null) {
       if (customOkText) {
         aiSaveStatus.textContent = customOkText;
       } else {
-        aiSaveStatus.textContent = res.settings.apiKey
+        aiSaveStatus.textContent = hasAiAuthConfigured(res.settings)
           ? (res.backend === 'gm' ? '已保存到 GM_setValue 隔离存储' : '已保存到本地 localStorage（非油猴降级模式）')
           : '已保存（零 AI 档）';
       }
@@ -1063,11 +1037,11 @@ export function createPanel(win, controller, version, knowledge = null) {
     const vals = readAiFormValues();
     const revision = modelsRevision;
     setFetchModelsLoading(true);
-    showAiModelsFeedback({ tone: 'info', title: '正在请求模型列表…', hint: '等待服务商返回，可随时点「取消」中断。' });
+    showAiModelsFeedback({ tone: 'info', title: '正在请求模型列表…', hint: '等待接口返回，可随时点「取消」中断。' });
     try {
       const res = await kg.fetchModels(vals);
       const current = readAiFormValues();
-      if (revision !== modelsRevision || ['provider', 'baseUrl', 'apiKey', 'transport'].some(key => vals[key] !== current[key])) return;
+      if (revision !== modelsRevision || ['baseUrl', 'apiKey', 'protocol', 'transport'].some(key => vals[key] !== current[key])) return;
       if (res.aborted) {
         showAiModelsFeedback({ tone: 'warn', title: '已取消获取模型', hint: '可稍后重新获取或直接手动填写模型名。' });
         return;
@@ -1176,14 +1150,13 @@ export function createPanel(win, controller, version, knowledge = null) {
 
   const syncAiForm = () => {
     const cfg = kg.getSettings();
-    aiProvider.value = cfg.provider;
-    aiLastProviderId = cfg.provider;
     aiBaseUrl.value = cfg.baseUrl;
     aiModel.value = cfg.model;
     aiApiKey.value = cfg.apiKey;
+    aiProtocol.value = cfg.protocol || 'auto';
     aiTransport.value = cfg.transport;
     aiAutoGen.checked = cfg.autoGenerateOnLearn === true;
-    syncProviderMetaUi();
+    syncEndpointMetaUi();
     syncAiCurrentModelPill();
     renderAiTestPlaceholder();
   };
@@ -1191,39 +1164,24 @@ export function createPanel(win, controller, version, knowledge = null) {
   let dismissUndoKeyToast = null;
   const clearUndoKeyToast = () => { dismissUndoKeyToast?.(); dismissUndoKeyToast = null; };
 
-  aiProvider.addEventListener('change', () => {
-    clearUndoKeyToast();
-    const prevPreset = getAiProviderPreset(aiLastProviderId);
-    const nextPreset = getAiProviderPreset(aiProvider.value);
-    aiLastProviderId = aiProvider.value;
-    if (nextPreset) {
-      if (nextPreset.id === 'custom') {
-        if (prevPreset && aiBaseUrl.value.trim() === prevPreset.baseUrl) aiBaseUrl.value = '';
-      } else if (nextPreset.baseUrl) {
-        aiBaseUrl.value = nextPreset.baseUrl;
-      }
-      if (nextPreset.id !== 'custom') {
-        const curModel = aiModel.value.trim();
-        if (!curModel || (prevPreset && curModel === prevPreset.model)) {
-          aiModel.value = nextPreset.model || '';
-        }
-      }
-    }
-    invalidateModels();
-    syncProviderMetaUi();
-    syncAiCurrentModelPill();
-    renderAiTestPlaceholder();
-    persistAiSettings('已切换服务商并保存');
-  });
-
   aiBaseUrl.addEventListener('input', () => {
+    clearUndoKeyToast();
     invalidateModels();
-    syncProviderMetaUi();
+    syncEndpointMetaUi();
+    if (!aiTestingConnection) renderAiTestPlaceholder();
   });
   aiBaseUrl.addEventListener('change', () => {
-    syncProviderMetaUi();
+    clearUndoKeyToast();
+    syncEndpointMetaUi();
     renderAiTestPlaceholder();
     persistAiSettings('已更新 Base URL 并保存');
+  });
+
+  aiProtocol.addEventListener('change', () => {
+    invalidateModels();
+    syncEndpointMetaUi();
+    renderAiTestPlaceholder();
+    persistAiSettings('已更新接口协议并保存');
   });
 
   aiApiKey.addEventListener('input', () => {
@@ -1323,30 +1281,28 @@ export function createPanel(win, controller, version, knowledge = null) {
   aiSaveBtn.className = 'soft';
   const aiResetBtn = button('ai-reset', '恢复默认', aiActions, () => {
     clearUndoKeyToast();
-    const def = getAiProviderPreset('deepseek');
-    aiProvider.value = def.id;
-    aiLastProviderId = def.id;
-    aiBaseUrl.value = def.baseUrl;
-    aiModel.value = def.model;
+    aiBaseUrl.value = '';
+    aiModel.value = '';
+    aiProtocol.value = 'auto';
     aiTransport.value = 'auto';
     invalidateModels();
-    syncProviderMetaUi();
+    syncEndpointMetaUi();
     syncAiCurrentModelPill();
     const res = kg.saveSettings({
-      provider: def.id,
-      baseUrl: def.baseUrl,
-      model: def.model,
+      baseUrl: '',
+      model: '',
+      protocol: 'auto',
       apiKey: aiApiKey.value,
       transport: 'auto',
     });
-    aiSaveStatus.textContent = res.ok ? '已恢复默认模型配置（API Key 保留）' : (res.error || '恢复失败');
+    aiSaveStatus.textContent = res.ok ? '已重置接口地址与模型配置（API Key 保留）' : (res.error || '恢复失败');
     renderAiTestPlaceholder();
   }, false);
   aiResetBtn.className = 'ghost';
   const aiClearBtn = button('ai-clear-key', '清空 Key', aiActions, () => {
     clearUndoKeyToast();
     const prevKey = aiApiKey.value.trim() || kg.getSettings?.()?.apiKey || '';
-    const prevProvider = aiProvider.value;
+    const prevBaseUrl = aiBaseUrl.value.trim();
     const res = kg.clearApiKey();
     aiApiKey.value = '';
     setKeyVisible(false);
@@ -1366,7 +1322,7 @@ export function createPanel(win, controller, version, knowledge = null) {
           actionName: 'wd-undo-clear-key',
           onClick: () => {
             dismissUndoKeyToast = null;
-            if (aiProvider.value !== prevProvider || aiApiKey.value.trim()) return;
+            if (aiBaseUrl.value.trim() !== prevBaseUrl || aiApiKey.value.trim()) return;
             const restoreRes = kg.saveSettings({ ...readAiFormValues(), apiKey: prevKey });
             if (restoreRes.ok) {
               aiApiKey.value = prevKey;
@@ -2042,7 +1998,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     // Pure AI mode: keep existing clean AI reading experience completely untouched!
     if (usedAi && !isFallback) return;
 
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     const isPartial = usedAi && isFallback;
     const callout = element('div', '', container);
     callout.className = 'kg-source-callout';
@@ -2509,8 +2465,10 @@ export function createPanel(win, controller, version, knowledge = null) {
     adding = false;
     setOpen(true);
     setPanelTab('ai');
-    if (aiApiKey.value.trim()) aiModel.focus();
-    else aiApiKey.focus();
+    const vals = readAiFormValues();
+    if (!vals.baseUrl) aiBaseUrl.focus();
+    else if (!hasAiAuthConfigured(vals)) aiApiKey.focus();
+    else aiModel.focus();
   };
 
   const renderTextWithCitations = (container, text, sectionId, hostEl, onSeek, knownCitations = []) => {
@@ -2611,7 +2569,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     kgModal.quizAiBtn.disabled = kgRunning || kgQuizBusy || !focusedHasSub;
     kgModal.quizAiBtn.title = !focusedHasSub ? noSubTip : '依据当前视频字幕用 AI 出题';
     kgModal.regenBtn.disabled = kgRunning || !focusedHasSub;
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     kgModal.qaInput.disabled = kgQaBusy || !focusedHasSub;
     kgModal.qaSendBtn.disabled = kgQaBusy || !hasKey || !focusedHasSub;
   };
@@ -2623,7 +2581,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     const courseId = getCurrentCourseId();
     const sectionId = focused?.sectionId || 'current';
     const sectionTitle = focused?.title || '当前课节';
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     const stored = loadSectionChat(win, courseId, sectionId, kgActiveChatSessionId);
     kgActiveChatSessionId = stored.activeSessionId;
     const messages = stored.messages || [];
@@ -2773,9 +2731,9 @@ export function createPanel(win, controller, version, knowledge = null) {
       try { kgModal.qaInput.focus(); } catch { /* ignore */ }
       return;
     }
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     if (!hasKey) {
-      setKgBanner('需先配置 AI：请先点击「AI 设置」填写 Provider、Base URL 与 API Key 后再向 AI 提问。', 'warn');
+      setKgBanner('需先配置 AI：请先点击「AI 配置」填写 Base URL 与 API Key 后再向 AI 提问。', 'warn');
       renderQaDock();
       return;
     }
@@ -2892,7 +2850,7 @@ export function createPanel(win, controller, version, knowledge = null) {
     const courseId = getCurrentCourseId();
     const sectionId = focused?.sectionId || 'current';
     const sectionTitle = focused?.title || '当前课节';
-    const hasKey = Boolean(kg.getSettings()?.apiKey?.trim());
+    const hasKey = hasAiAuthConfigured(kg.getSettings());
     const stored = loadSectionQuiz(win, courseId, sectionId);
 
     const headCard = element('div', '', container); headCard.className = 'kg-card';
@@ -3151,6 +3109,8 @@ export function createPanel(win, controller, version, knowledge = null) {
       const dialog = element('div', '', backdrop); dialog.className = 'kg-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-label', '视频 AI 讲义与导图');
       const head = element('div', '', dialog); head.className = 'kg-head';
       const headTop = element('div', '', head); headTop.className = 'kg-head-top';
+      headTop.append(createCmdiLogo(document, 'kg-cmdi-logo'));
+      const kgBrandSep = element('span', '', headTop); kgBrandSep.className = 'brand-sep kg-brand-sep'; kgBrandSep.setAttribute('aria-hidden', 'true');
       const titleWrap = element('div', '', headTop); titleWrap.className = 'kg-title-wrap';
       const kgTitle = element('h2', 'AI 讲义', titleWrap); kgTitle.dataset.kgTitle = '';
       const kgBadge = element('span', '本地摘要（未使用 AI）', titleWrap); kgBadge.className = 'kg-badge'; kgBadge.dataset.tone = 'local'; kgBadge.dataset.kgMode = '';

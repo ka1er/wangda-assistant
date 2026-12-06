@@ -1,6 +1,6 @@
 import { WD_CACHE_SCHEMA_VERSION, WD_CACHE_STORAGE_KEYS, WD_CACHE_LRU_DEFAULTS, WD_GM_STORAGE_KEYS, WD_LEGACY_STORAGE_KEYS, bindWindowGmStorage, ensureStorageMigrated, getStorageStatus, migrateLegacyStorage, readMigrationReceipt, readStoredAiConfig, writeStoredAiConfig, readStoredAiApiKey, writeStoredAiApiKey, getLruCacheEntry, setLruCacheEntry, clearLruCache, saveCourseGuideArchive, loadCourseGuideArchive, getCourseGuideSummary, listArchivedCourseGuides } from './knowledge-storage.js';
 import { cleanAndSegmentCues, formatTimestamp, parseTimestampToSeconds, buildZeroAiSectionTree, buildZeroAiGuide, buildKnowledgeMarkdown, buildScopeLabel, collectCourseSubtitles, estimateKnowledgeTokens, seekCourseTime, sanitizeCompleteText, computeTextSimilarity } from './knowledge-vtt.js';
-import { assignStableSegmentIds, buildSegmentIndex, buildCourseSegmentIndex, normalizeSegmentId, verifyCitation } from './knowledge-citations.js';
+import { WD_CITATION_DEFAULTS, assignStableSegmentIds, buildSegmentIndex, buildCourseSegmentIndex, normalizeSegmentId, verifyCitation } from './knowledge-citations.js';
 
 export const WD_AI_CACHE_SCHEMA_VERSION = WD_CACHE_SCHEMA_VERSION;
 export const WD_AI_CHAT_TIMEOUT_MS = 180000;
@@ -16,146 +16,12 @@ export const WD_AI_STORAGE_KEYS = {
 
 export const WD_AI_PRIVACY_NOTICE = '安全说明：油猴环境下 API Key 与配置保存在扩展隔离存储 GM_setValue（宿主页面不可读取），学习资产按课分片持久保存；非油猴环境自动降级至 localStorage 并告警。仅存本地、不上传、不经过任何我们自己的服务器；仅在您主动点击分析时直连您配置的 Base URL。';
 
-export const WD_AI_PROVIDERS = [
-  {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    protocol: 'openai',
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    note: '支持浏览器 CORS 且国内可直连（GM 与页面 fetch 均可）。',
-  },
-  {
-    id: 'dashscope',
-    label: '通义千问 (DashScope)',
-    protocol: 'openai',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    model: 'qwen-plus',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    note: '阿里云百炼 OpenAI 兼容模式，支持浏览器 CORS 且国内可直连。',
-  },
-  {
-    id: 'moonshot',
-    label: 'Moonshot (Kimi)',
-    protocol: 'openai',
-    baseUrl: 'https://api.moonshot.cn/v1',
-    model: 'moonshot-v1-8k',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    note: '支持浏览器 CORS 且国内可直连。',
-  },
-  {
-    id: 'siliconflow',
-    label: '硅基流动 (SiliconFlow)',
-    protocol: 'openai',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    model: 'Qwen/Qwen2.5-7B-Instruct',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    note: '支持浏览器 CORS 且国内可直连。',
-  },
-  {
-    id: 'zhipu',
-    label: '智谱 GLM',
-    protocol: 'openai',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    model: 'glm-4-flash',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'relay-needed',
-    corsBadge: '需中转 URL 或 GM 通道',
-    requiresApiKey: true,
-    note: '浏览器跨域下对话接口 /chat/completions 无 CORS 放行头，页面 fetch 会失败；请使用油猴 GM 通道或改填支持 CORS 的中转 URL。',
-  },
-  {
-    id: 'openrouter',
-    label: 'OpenRouter',
-    protocol: 'openai',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'openai/gpt-4o-mini',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'direct',
-    corsBadge: '浏览器可直连',
-    requiresApiKey: true,
-    publicModelList: true,
-    note: '原生支持浏览器 CORS 且可直连（线路波动可换中转）；/models 接口公开，建议选定模型后再测连接以校验 Key。',
-  },
-  {
-    id: 'openai',
-    label: 'OpenAI',
-    protocol: 'openai',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'proxy-or-relay',
-    corsBadge: '国内需中转 URL 或代理',
-    requiresApiKey: true,
-    note: '官方支持 CORS，但国内无代理无法直连（连接重置/超时）；请开启代理或改填中转 Base URL。',
-  },
-  {
-    id: 'gemini',
-    label: 'Google Gemini',
-    protocol: 'gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
-    modelsEndpointHint: 'GET /v1beta/models',
-    corsMode: 'proxy-or-relay',
-    corsBadge: '国内需中转 URL 或代理',
-    requiresApiKey: true,
-    note: '使用 Gemini 原生端点（亦兼容 /v1beta/openai）。官方放行 CORS，但国内无代理会超时，需代理或填中转 Base URL。',
-  },
-  {
-    id: 'anthropic',
-    label: 'Anthropic (Claude)',
-    protocol: 'anthropic',
-    baseUrl: 'https://api.anthropic.com/v1',
-    model: 'claude-sonnet-4-20250514',
-    modelsEndpointHint: 'GET /v1/models',
-    corsMode: 'proxy-or-relay',
-    corsBadge: '国内需中转 URL 或代理',
-    requiresApiKey: true,
-    note: '使用 Anthropic 原生端点（带浏览器直连头）。国内无代理会被 403 拦截，请开启代理或改填中转 Base URL。',
-  },
-  {
-    id: 'ollama',
-    label: '本地 Ollama',
-    protocol: 'openai',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'qwen3:8b',
-    modelsEndpointHint: 'GET /models',
-    corsMode: 'local',
-    corsBadge: '本机回环（需开 CORS 或 GM）',
-    requiresApiKey: false,
-    note: '本机回环服务；页面 fetch 需设置 OLLAMA_ORIGINS=*，或通过油猴 GM 通道访问。',
-  },
-  {
-    id: 'custom',
-    label: 'OpenAI 兼容 / 自定义',
-    protocol: 'openai',
-    baseUrl: '',
-    model: '',
-    modelsEndpointHint: 'GET {base}/models',
-    corsMode: 'custom',
-    corsBadge: '自定义 · Base URL 必填',
-    requiresApiKey: false,
-    note: '兼容任意 OpenAI 协议中转站（One API / New API / LiteLLM 等），Base URL 必填（通常以 /v1 结尾）。',
-  },
-];
+const wdKaiValidProtocols = ['auto', 'openai', 'anthropic', 'gemini'];
 
 const wdKaiDefaultConfig = {
-  provider: 'deepseek',
-  baseUrl: 'https://api.deepseek.com/v1',
-  model: 'deepseek-chat',
+  baseUrl: '',
+  model: '',
+  protocol: 'auto',
   transport: 'auto',
 };
 
@@ -169,35 +35,42 @@ function wdKaiLocalStorage(win) {
   }
 }
 
-export function getAiProviderPreset(providerId) {
-  return WD_AI_PROVIDERS.find(item => item.id === providerId)
-    || WD_AI_PROVIDERS.find(item => item.id === wdKaiDefaultConfig.provider)
-    || WD_AI_PROVIDERS[0];
+function wdKaiInferLegacyProtocol(provider, baseUrl = '') {
+  const legacy = String(provider || '').trim().toLowerCase();
+  const rawUrl = String(baseUrl || '').trim();
+  if (legacy === 'anthropic') {
+    return /\/chat\/completions\/?$/iu.test(rawUrl) ? '' : 'anthropic';
+  }
+  if (legacy === 'gemini') {
+    return /\/openai(?:\/|$)|\/chat\/completions\/?$/iu.test(rawUrl) ? '' : 'gemini';
+  }
+  return '';
 }
 
 export function loadAiSettings(win, options = {}) {
   ensureStorageMigrated(win, options);
   const { config: parsed } = readStoredAiConfig(win, options);
-  const provider = WD_AI_PROVIDERS.some(p => p.id === parsed.provider) ? parsed.provider : wdKaiDefaultConfig.provider;
-  const preset = getAiProviderPreset(provider);
   const transport = ['auto', 'gm', 'fetch'].includes(parsed.transport) ? parsed.transport : 'auto';
-  const baseUrl = typeof parsed.baseUrl === 'string' ? parsed.baseUrl.trim() : preset.baseUrl;
-  const model = typeof parsed.model === 'string' ? parsed.model.trim() : preset.model;
+  const baseUrl = typeof parsed.baseUrl === 'string' ? parsed.baseUrl.trim() : wdKaiDefaultConfig.baseUrl;
+  const protocol = wdKaiValidProtocols.includes(parsed.protocol)
+    ? parsed.protocol
+    : (wdKaiInferLegacyProtocol(parsed.provider, baseUrl) || wdKaiDefaultConfig.protocol);
+  const model = typeof parsed.model === 'string' ? parsed.model.trim() : wdKaiDefaultConfig.model;
   const autoGenerateOnLearn = parsed.autoGenerateOnLearn === true;
   const { apiKey } = readStoredAiApiKey(win, options);
-  return { provider, baseUrl, model, transport, apiKey, autoGenerateOnLearn };
+  return { baseUrl, model, protocol, transport, apiKey, autoGenerateOnLearn };
 }
 
 export function saveAiSettings(win, input, options = {}) {
   ensureStorageMigrated(win, options);
   const current = loadAiSettings(win, options);
-  const provider = WD_AI_PROVIDERS.some(p => p.id === input?.provider) ? input.provider : current.provider;
+  const protocol = wdKaiValidProtocols.includes(input?.protocol) ? input.protocol : current.protocol;
   const baseUrl = typeof input?.baseUrl === 'string' ? input.baseUrl.trim() : current.baseUrl;
   const model = typeof input?.model === 'string' ? input.model.trim() : current.model;
   const transport = ['auto', 'gm', 'fetch'].includes(input?.transport) ? input.transport : current.transport;
   const apiKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : current.apiKey;
   const autoGenerateOnLearn = typeof input?.autoGenerateOnLearn === 'boolean' ? input.autoGenerateOnLearn : current.autoGenerateOnLearn;
-  const cfgRes = writeStoredAiConfig(win, { provider, baseUrl, model, transport, autoGenerateOnLearn }, options);
+  const cfgRes = writeStoredAiConfig(win, { baseUrl, model, protocol, transport, autoGenerateOnLearn }, options);
   if (!cfgRes.ok) {
     return { ok: false, error: cfgRes.error || '写入 AI 配置失败，请检查存储权限。' };
   }
@@ -209,7 +82,7 @@ export function saveAiSettings(win, input, options = {}) {
     ok: true,
     backend: keyRes.backend || cfgRes.backend,
     degraded: Boolean(keyRes.degraded || cfgRes.degraded),
-    settings: { provider, baseUrl, model, transport, apiKey, autoGenerateOnLearn },
+    settings: { baseUrl, model, protocol, transport, apiKey, autoGenerateOnLearn },
   };
 }
 
@@ -246,7 +119,7 @@ export function saveKnowledgeCache(win, key, entry, policy = {}) {
   return setLruCacheEntry(win, WD_AI_STORAGE_KEYS.cache, key, {
     schemaVersion: WD_AI_CACHE_SCHEMA_VERSION,
     cachedAt: Number(entry.cachedAt) || Date.now(),
-    provider: entry.provider || '',
+    baseUrl: entry.baseUrl || '',
     model: entry.model || '',
     scope: entry.scope || 'course',
     tree: entry.tree,
@@ -272,6 +145,35 @@ export function redactAiSecret(text, apiKey = '') {
   return out;
 }
 
+function wdKaiIsLoopbackHost(hostname) {
+  return ['127.0.0.1', 'localhost', '[::1]'].includes(String(hostname || '').toLowerCase());
+}
+
+export function isLoopbackAiBaseUrl(baseUrl) {
+  const raw = String(baseUrl ?? '').trim();
+  if (!raw) return false;
+  try {
+    return wdKaiIsLoopbackHost(new URL(raw).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function hasAiAuthConfigured(settings = {}) {
+  return Boolean(String(settings?.apiKey ?? '').trim() || isLoopbackAiBaseUrl(settings?.baseUrl));
+}
+
+function wdKaiIsPublicModelsHost(baseUrl) {
+  const raw = String(baseUrl ?? '').trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeAiBaseUrl(baseUrl) {
   const raw = String(baseUrl ?? '').trim();
   if (!raw) throw new Error('未填写 Base URL');
@@ -281,7 +183,7 @@ export function normalizeAiBaseUrl(baseUrl) {
   } catch {
     throw new Error('Base URL 格式非法，请以 https:// 开头');
   }
-  const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  const isLoopback = wdKaiIsLoopbackHost(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new Error('Base URL 仅支持 https://（或本机 http://127.0.0.1 / localhost）');
   }
@@ -289,16 +191,29 @@ export function normalizeAiBaseUrl(baseUrl) {
 }
 
 export function resolveAiProtocol(settings = {}) {
-  const providerId = String(settings?.provider || '').trim();
-  const rawUrl = String(settings?.baseUrl || '').trim();
-  const preset = WD_AI_PROVIDERS.find(item => item.id === providerId);
-  if (preset?.protocol === 'anthropic') {
-    if (/\/chat\/completions\/?$/iu.test(rawUrl)) return 'openai';
-    return 'anthropic';
+  const explicit = String(settings?.protocol || '').trim().toLowerCase();
+  if (explicit === 'openai' || explicit === 'anthropic' || explicit === 'gemini') {
+    return explicit;
   }
-  if (preset?.protocol === 'gemini') {
-    if (/\/openai(?:\/|$)/iu.test(rawUrl) || /\/chat\/completions\/?$/iu.test(rawUrl)) return 'openai';
-    return 'gemini';
+  const rawUrl = String(settings?.baseUrl || '').trim();
+  if (!explicit) {
+    const legacyProto = wdKaiInferLegacyProtocol(settings?.provider, rawUrl);
+    if (legacyProto) return legacyProto;
+  }
+  if (!rawUrl) return 'openai';
+  try {
+    const url = new URL(rawUrl);
+    const host = url.hostname.toLowerCase();
+    const path = url.pathname.replace(/\/+$/u, '');
+    if (/\/chat\/completions$/iu.test(path)) return 'openai';
+    if (/\/messages$/iu.test(path)) return 'anthropic';
+    if (/\/models\/[^/]+:generatecontent$/iu.test(path)) return 'gemini';
+    if (host === 'api.anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
+    if (host === 'generativelanguage.googleapis.com' || host.endsWith('.generativelanguage.googleapis.com')) {
+      return /\/openai(?:\/|$)/iu.test(path) ? 'openai' : 'gemini';
+    }
+  } catch {
+    // Fallback to OpenAI-compatible while typing partial/invalid URLs
   }
   return 'openai';
 }
@@ -403,7 +318,7 @@ export function classifyAiHttpError({ status, bodyText = '', action = 'chat', pr
       label: 'Key 无效',
       statusCode: status,
       message: `API Key 无效或已过期（HTTP ${status}${suffix}）`,
-      hint: '请检查 API Key 是否复制完整、未包含多余空格，且与当前选择的服务商匹配。',
+      hint: '请检查 API Key 是否复制完整、未包含多余空格，且与当前配置的 Base URL 匹配。',
     };
   }
   if (status === 403) {
@@ -477,7 +392,7 @@ export function classifyAiHttpError({ status, bodyText = '', action = 'chat', pr
     label: '请求失败',
     statusCode: status,
     message: `接口返回错误（HTTP ${status}${suffix}）`,
-    hint: '请检查所选服务商协议、Base URL 与模型配置是否一致。',
+    hint: '请检查接口协议、Base URL 与模型配置是否一致。',
   };
 }
 
@@ -1218,7 +1133,7 @@ export async function invokeAiChat({
 
 const wdKaiNonChatModelRe = /(?:^|[/:-])(embedding|embed|text-embedding|bge-|rerank|whisper|tts|speech|audio|dall-e|imagen|flux|stable-diffusion|midjourney|moderation|omni-moderation|realtime|transcribe|sora|veo)(?:$|[/:-])/iu;
 
-export function parseModelsListResponse(text, protocol = 'openai', providerId = '') {
+export function parseModelsListResponse(text, protocol = 'openai', preferredModel = '') {
   let parsed;
   try {
     parsed = JSON.parse(String(text ?? ''));
@@ -1283,10 +1198,10 @@ export function parseModelsListResponse(text, protocol = 'openai', providerId = 
       nonChat: wdKaiNonChatModelRe.test(item.id),
     });
   }
-  const presetDefaultModel = WD_AI_PROVIDERS.find(p => p.id === providerId)?.model || '';
+  const preferred = String(preferredModel || '').trim();
   deduped.sort((a, b) => {
-    if (a.id === presetDefaultModel && b.id !== presetDefaultModel) return -1;
-    if (b.id === presetDefaultModel && a.id !== presetDefaultModel) return 1;
+    if (preferred && a.id === preferred && b.id !== preferred) return -1;
+    if (preferred && b.id === preferred && a.id !== preferred) return 1;
     if (a.nonChat !== b.nonChat) return a.nonChat ? 1 : -1;
     return a.id.localeCompare(b.id);
   });
@@ -1295,10 +1210,9 @@ export function parseModelsListResponse(text, protocol = 'openai', providerId = 
 
 export async function fetchAiModels(settings = {}, options = {}) {
   const startedAt = Date.now();
-  const providerId = String(settings?.provider || wdKaiDefaultConfig.provider);
-  const preset = WD_AI_PROVIDERS.find(p => p.id === providerId) || getAiProviderPreset(providerId);
   const protocol = resolveAiProtocol(settings);
   const apiKey = String(settings?.apiKey ?? '').trim();
+  const preferredModel = String(settings?.model ?? '').trim();
   const transport = ['auto', 'gm', 'fetch'].includes(settings?.transport) ? settings.transport : 'auto';
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
 
@@ -1309,7 +1223,7 @@ export async function fetchAiModels(settings = {}, options = {}) {
       category: 'config_error',
       label: '配置不完整',
       message: '请先填写 Base URL 再获取模型列表',
-      hint: '选择预置服务商会自动填充 Base URL；自定义模式请填写完整 https:// 接口地址。',
+      hint: '请填写完整的 https:// 接口地址（例如 https://api.openai.com/v1）。',
       latencyMs: 0,
     };
   }
@@ -1327,7 +1241,7 @@ export async function fetchAiModels(settings = {}, options = {}) {
       latencyMs: 0,
     };
   }
-  if (preset?.requiresApiKey && !apiKey) {
+  if (!hasAiAuthConfigured({ ...settings, apiKey })) {
     return {
       ok: false,
       models: [],
@@ -1371,7 +1285,7 @@ export async function fetchAiModels(settings = {}, options = {}) {
         protocol,
       };
     }
-    const models = parseModelsListResponse(res.text, protocol, providerId);
+    const models = parseModelsListResponse(res.text, protocol, preferredModel);
     if (!models.length) {
       return {
         ok: false,
@@ -1395,7 +1309,7 @@ export async function fetchAiModels(settings = {}, options = {}) {
       channel: res.channel,
       endpoint,
       protocol,
-      publicModelList: Boolean(preset?.publicModelList),
+      publicModelList: wdKaiIsPublicModelsHost(settings.baseUrl),
     };
   } catch (err) {
     const latencyMs = Math.max(1, Date.now() - startedAt);
@@ -1416,8 +1330,6 @@ export async function fetchAiModels(settings = {}, options = {}) {
 
 export async function testAiConnection(settings = {}, options = {}) {
   const startedAt = Date.now();
-  const providerId = String(settings?.provider || wdKaiDefaultConfig.provider);
-  const preset = WD_AI_PROVIDERS.find(p => p.id === providerId) || getAiProviderPreset(providerId);
   const protocol = resolveAiProtocol(settings);
   const apiKey = String(settings?.apiKey ?? '').trim();
   const model = String(settings?.model ?? '').trim();
@@ -1434,7 +1346,7 @@ export async function testAiConnection(settings = {}, options = {}) {
       model,
       latencyMs: 0,
       message: '请先填写 Base URL',
-      hint: '选择预置服务商会自动填入默认地址；自定义档必须填写 Base URL。',
+      hint: '请填写完整的 https:// 接口地址（或本机 http://127.0.0.1 / localhost）。',
     };
   }
   try {
@@ -1452,7 +1364,7 @@ export async function testAiConnection(settings = {}, options = {}) {
       hint: '请检查地址协议（仅支持 https:// 或本机回环）。',
     };
   }
-  if (preset?.requiresApiKey && !apiKey) {
+  if (!hasAiAuthConfigured({ ...settings, apiKey })) {
     return {
       ok: false,
       category: 'invalid_key',
@@ -1484,8 +1396,8 @@ export async function testAiConnection(settings = {}, options = {}) {
       };
     }
     if (listRes.ok) {
-      const testedWhat = preset?.publicModelList
-        ? `已测：接口连通性与模型列表（获取到 ${listRes.models.length} 个模型；注意该服务商 /models 公开，未校验 Key 鉴权）`
+      const testedWhat = listRes.publicModelList
+        ? `已测：接口连通性与模型列表（获取到 ${listRes.models.length} 个模型；注意该接口 /models 公开，未校验 Key 鉴权）`
         : `已测：接口连通性与 API Key 鉴权（获取到 ${listRes.models.length} 个模型）`;
       const notTestedWhat = '未测：尚未选择模型，未发起对话推理，无法确认具体模型权限与账户余额';
       return {
@@ -1611,7 +1523,7 @@ export async function testAiConnection(settings = {}, options = {}) {
         protocol,
         endpoint,
         message: parseErr?.message || '接口返回了无法识别的响应格式',
-        hint: '请检查 Base URL 与所选服务商协议是否匹配。',
+        hint: '请检查 Base URL 与接口协议是否匹配。',
       };
     }
     return {
@@ -1691,32 +1603,46 @@ export function buildSectionPrompt(courseTitle, section, segments, chunkInfo = n
   return { system, user };
 }
 
+function wdKaiFormatAggRef(p) {
+  const ref = p?.segId ? `[${p.segId}]` : (p?.timestamp ? `(${p.timestamp})` : '');
+  let rawQuote = '';
+  if (p?.citation) {
+    const highConfidenceQuote = Boolean(
+      p.citation.verified
+      && (p.citation.similarity == null || p.citation.similarity >= WD_CITATION_DEFAULTS.quoteSimilarityThreshold),
+    );
+    if (highConfidenceQuote) rawQuote = p.citation.rawQuote || '';
+  } else if (p?.quote) {
+    rawQuote = p.quote;
+  }
+  const clean = String(rawQuote || '').replace(/[\r\n()（）]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+  return clean ? `${ref}(原话:${clean})` : ref;
+}
+
 export function buildSectionChunkAggregationPrompt(courseTitle, section, chunkPayloads) {
-  const formatRef = p => (p?.segId ? `[${p.segId}]` : (p?.timestamp ? `(${p.timestamp})` : ''));
   const digest = chunkPayloads.map((c, idx) => {
-    const pts = (c.keyPoints || []).map(p => `${p.text}${formatRef(p)}`).join('；');
-    const topics = (c.outline || []).map(t => `${t.name}: ${(t.points || []).map(p => `${p.text}${formatRef(p)}`).join('、')}`).join(' | ');
+    const pts = (c.keyPoints || []).map(p => `${p.text}${wdKaiFormatAggRef(p)}`).join('；');
+    const topics = (c.outline || []).map(t => `${t.name}: ${(t.points || []).map(p => `${p.text}${wdKaiFormatAggRef(p)}`).join('、')}`).join(' | ');
     return `分段${idx + 1} 摘要：${c.summary || ''}\n  要点：${pts}\n  主题：${topics}`;
   }).join('\n');
   const system = [
     '你是课程学习卡片聚合助手。下面是一节较长课程各个分段的初步提炼结果，请合并重复知识点并收敛为一份完整、易速览的单节学习 JSON（不要任何额外说明）。',
-    'JSON Schema：{"summary":"整节1~2句完整核心结论(20~80字，禁止省略号与标题复述)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","segId":"S01","quote":"对应原话短句"}],"outline":[{"name":"二级主题(<=16字，完整无省略号，收敛为2~4组)","points":[{"text":"完整知识点陈述(8~36字，无省略号)","segId":"S01","quote":"对应原话短句"}]}],"glossary":[{"term":"术语","definition":"一句完整白话解释(禁止「课程提及：」前缀与省略号)","isCore":true,"importance":"本课重点","segId":"S01","quote":"对应原话短句"}]}',
-    '要求：keyPoints 严格 3~6 条（宁少不凑），合并同类要点；glossary 标注 isCore 与 importance（"本课重点" 或 "拓展提及"）；所有出处只引用输入中已有的分段编号 segId（如 "S01"），严禁编造编号或时间戳；所有字段严禁以省略号结尾。',
+    'JSON Schema：{"summary":"整节1~2句完整核心结论(20~80字，禁止省略号与标题复述)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","segId":"S01","quote":"沿用输入(原话:…)或留空"}],"outline":[{"name":"二级主题(<=16字，完整无省略号，收敛为2~4组)","points":[{"text":"完整知识点陈述(8~36字，无省略号)","segId":"S01","quote":"沿用输入(原话:…)或留空"}]}],"glossary":[{"term":"术语","definition":"一句完整白话解释(禁止「课程提及：」前缀与省略号)","isCore":true,"importance":"本课重点","segId":"S01","quote":"沿用输入(原话:…)或留空"}]}',
+    '要求：keyPoints 严格 3~6 条（宁少不凑），合并同类要点；glossary 标注 isCore 与 importance（"本课重点" 或 "拓展提及"）；所有出处只引用输入中已有的分段编号 segId（如 "S01"），严禁编造编号或时间戳；quote 必须原样沿用输入中附带的「(原话:…)」，若无原话可参照则留空字符串 ""，严禁把改写后的 text 复制进 quote；所有字段严禁以省略号结尾。',
   ].join('\n');
   return { system, user: `课程：《${courseTitle}》\n课节：《${section.title}》\n\n各分段结果：\n${digest}` };
 }
 
 export function buildCourseAggregationPrompt(courseTitle, sectionTrees) {
-  const formatRef = p => (p?.segId ? `[${p.segId}]` : (p?.timestamp ? `(${p.timestamp})` : ''));
   const digest = sectionTrees.map(sec => {
-    const kps = (sec.keyPoints || []).slice(0, 4).map(p => `${p.text}${formatRef(p)}`).join('；');
-    const lines = (sec.outline || sec.topics || []).map(t => `  - ${t.name}: ${(t.points || []).map(p => `${p.text}${formatRef(p)}`).join('；')}`);
+    const kps = (sec.keyPoints || []).slice(0, 4).map(p => `${p.text}${wdKaiFormatAggRef(p)}`).join('；');
+    const lines = (sec.outline || sec.topics || []).map(t => `  - ${t.name}: ${(t.points || []).map(p => `${p.text}${wdKaiFormatAggRef(p)}`).join('；')}`);
     return `课节ID=${sec.sectionId} 《${sec.title}》\n  一句话概览：${sec.summary || ''}\n  核心要点：${kps}\n${lines.join('\n')}`;
   }).join('\n');
   const system = [
     '你是课程知识体系聚合助手。下面是一门课各课节的提炼结果，请输出整门课级总览与去重后的知识地图 JSON（只输出 JSON）。',
-    'JSON 格式：{"overview":"1~2句完整陈述句讲清整门课核心问题与关键结论(25~90字，禁止罗列课节标题充数，禁止省略号)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","sectionId":"原sectionId","segId":"S01","quote":"对应原话短句"}],"sections":[{"sectionId":"原sectionId","summary":"该节完整核心结论(禁止省略号)","outline":[{"name":"二级主题(无省略号)","points":[{"text":"完整知识点陈述(无省略号)","segId":"S01","quote":"对应原话短句"}]}]}]}',
-    '要求：全课 keyPoints 选 3~6 条（宁少不凑），同一知识点在不同课节重复出现时必须合并去重；所有出处只引用输入中出现的原 sectionId 与分段编号 segId（如 "S01"），严禁编造编号或时间戳；所有输出字段严禁以省略号结尾。',
+    'JSON 格式：{"overview":"1~2句完整陈述句讲清整门课核心问题与关键结论(25~90字，禁止罗列课节标题充数，禁止省略号)","keyPoints":[{"text":"一句完整、包含主谓宾的自足陈述句(8~40字，禁止省略号/原话片段/标题复述)","sectionId":"原sectionId","segId":"S01","quote":"沿用输入(原话:…)或留空"}],"sections":[{"sectionId":"原sectionId","summary":"该节完整核心结论(禁止省略号)","outline":[{"name":"二级主题(无省略号)","points":[{"text":"完整知识点陈述(无省略号)","segId":"S01","quote":"沿用输入(原话:…)或留空"}]}]}]}',
+    '要求：全课 keyPoints 选 3~6 条（宁少不凑），同一知识点在不同课节重复出现时必须合并去重；所有出处只引用输入中出现的原 sectionId 与分段编号 segId（如 "S01"），严禁编造编号或时间戳；quote 必须原样沿用输入中附带的「(原话:…)」，若无原话可参照则留空字符串 ""，严禁把改写后的 text 复制进 quote；所有输出字段严禁以省略号结尾。',
   ].join('\n');
   return { system, user: `课程：《${courseTitle}》\n\n各课节摘要与要点：\n${digest}` };
 }
@@ -2135,7 +2061,7 @@ export async function summarizeCourseWithAi(courseData, settings, options = {}) 
     };
   }
 
-  if (!settings?.apiKey?.trim()) {
+  if (!hasAiAuthConfigured(settings)) {
     const zero = buildZeroAiGuide(courseData, { scope, sectionId: targetSectionId, fallbackReason: '未配置 API Key，当前展示本地摘要（未使用 AI）。' });
     return {
       ...zero,
@@ -2758,7 +2684,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
     return merged.map(item => item.chosen);
   };
 
-  const persistCourseArchive = ({ courseData, tree, markdown, estimates, usedAi, fallback, failedSections, provider, model, channel, cachedAt, meta = {} }) => {
+  const persistCourseArchive = ({ courseData, tree, markdown, estimates, usedAi, fallback, failedSections, baseUrl, model, channel, cachedAt, meta = {} }) => {
     const cid = courseData?.courseId || tree?.courseId || meta.courseId || null;
     if (!cid || cid === 'unknown') return null;
     const prev = loadCourseGuideArchive(win, cid, { gmStorage });
@@ -2806,7 +2732,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
         markdown: prev.markdown,
         courseData: mergedCourseData || prev.courseData,
         estimates: prev.estimates || estimates,
-        provider: prev.provider,
+        baseUrl: prev.baseUrl,
         model: prev.model,
         channel: prev.channel,
         cachedAt: prev.cachedAt,
@@ -2867,7 +2793,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
       markdown: mergedMarkdown,
       courseData: mergedCourseData,
       estimates,
-      provider,
+      baseUrl,
       model,
       channel,
       cachedAt: mergedCachedAt,
@@ -2883,14 +2809,14 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
     return null;
   };
 
-  const extractSingleAiSectionTree = (sourceTree, focusSecId, { provider, model, channel, cachedAt, diagnostics = null, hasAnySubtitle = undefined } = {}, matchSettings = null) => {
+  const extractSingleAiSectionTree = (sourceTree, focusSecId, { baseUrl, model, channel, cachedAt, diagnostics = null, hasAnySubtitle = undefined } = {}, matchSettings = null) => {
     if (!sourceTree || !focusSecId) return null;
     const matchedSec = (sourceTree.sections || []).find(s => String(s?.sectionId || 'current') === String(focusSecId));
     if (!matchedSec || matchedSec.mode !== 'ai' || matchedSec.hasSubtitle === false) return null;
     if (matchSettings) {
-      const sameProvider = !provider || !matchSettings.provider || provider === matchSettings.provider;
+      const sameBaseUrl = !baseUrl || !matchSettings.baseUrl || baseUrl === matchSettings.baseUrl;
       const sameModel = !model || !matchSettings.model || model === matchSettings.model;
-      if (!sameProvider || !sameModel) return null;
+      if (!sameBaseUrl || !sameModel) return null;
     }
     const singleTree = {
       ...sourceTree,
@@ -2930,9 +2856,9 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
       const hit = loadKnowledgeCache(win, key);
       if (!hit?.usedAi) continue;
       if (matchSettings) {
-        const sameProvider = !hit.provider || !matchSettings.provider || hit.provider === matchSettings.provider;
+        const sameBaseUrl = !hit.baseUrl || !matchSettings.baseUrl || hit.baseUrl === matchSettings.baseUrl;
         const sameModel = !hit.model || !matchSettings.model || hit.model === matchSettings.model;
-        if (!sameProvider || !sameModel) continue;
+        if (!sameBaseUrl || !sameModel) continue;
       }
       return { key, hit };
     }
@@ -2940,7 +2866,6 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
   };
 
   return {
-    providers: WD_AI_PROVIDERS,
     privacyNotice: WD_AI_PRIVACY_NOTICE,
     storageKeys: WD_AI_STORAGE_KEYS,
     hasGmTransport: () => typeof gmRequest === 'function',
@@ -2989,7 +2914,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
       if (capturingCourses.has(targetId)) return getCourseGuideSummary(win, targetId, { gmStorage });
       const existing = getCourseGuideSummary(win, targetId, { gmStorage });
       const settings = loadAiSettings(win, { gmStorage });
-      const wantsAutoAi = Boolean(triggerAutoAi && settings.autoGenerateOnLearn && settings.apiKey?.trim());
+      const wantsAutoAi = Boolean(triggerAutoAi && settings.autoGenerateOnLearn && hasAiAuthConfigured(settings));
       if (existing && (existing.status === 'ai' || (!wantsAutoAi && capturedSessions.get(targetId) === existing.status))) {
         return existing;
       }
@@ -3030,7 +2955,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
             saveKnowledgeCache(win, cacheKey, {
               ...aiRes,
               scope: 'course',
-              provider: settings.provider,
+              baseUrl: settings.baseUrl,
               model: settings.model,
             });
             summary = persistCourseArchive({
@@ -3041,7 +2966,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
               usedAi: aiRes.usedAi,
               fallback: aiRes.fallback,
               failedSections: aiRes.failedSections || [],
-              provider: settings.provider,
+              baseUrl: settings.baseUrl,
               model: settings.model,
               channel: aiRes.channel,
               cachedAt: Date.now(),
@@ -3219,7 +3144,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
             const archivedHit = extractSingleAiSectionTree(
               archived.tree,
               focusSecId,
-              { provider: archived.provider, model: archived.model, channel: archived.channel, cachedAt: archived.cachedAt || archived.updatedAt },
+              { baseUrl: archived.baseUrl, model: archived.model, channel: archived.channel, cachedAt: archived.cachedAt || archived.updatedAt },
               useAi ? currentSettings : null,
             );
             if (archivedHit) {
@@ -3295,7 +3220,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
             saveKnowledgeCache(win, cacheKey, {
               ...aiRes,
               scope: effectiveScope,
-              provider: currentSettings.provider,
+              baseUrl: currentSettings.baseUrl,
               model: currentSettings.model,
             });
             persistCourseArchive({
@@ -3306,7 +3231,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
               usedAi: aiRes.usedAi,
               fallback: aiRes.fallback,
               failedSections: aiRes.failedSections || [],
-              provider: currentSettings.provider,
+              baseUrl: currentSettings.baseUrl,
               model: currentSettings.model,
               channel: aiRes.channel,
               cachedAt: Date.now(),
@@ -3383,7 +3308,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
               usedAi: cached.hit.usedAi,
               fallback: cached.hit.fallback,
               failedSections: cached.hit.failedSections || [],
-              provider: cached.hit.provider,
+              baseUrl: cached.hit.baseUrl,
               model: cached.hit.model,
               channel: cached.hit.channel,
               cachedAt: cached.hit.cachedAt,
@@ -3412,7 +3337,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
               courseCached.hit.tree,
               focusSecId,
               {
-                provider: courseCached.hit.provider,
+                baseUrl: courseCached.hit.baseUrl,
                 model: courseCached.hit.model,
                 channel: courseCached.hit.channel,
                 cachedAt: courseCached.hit.cachedAt,
@@ -3427,7 +3352,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
                 archived.tree,
                 focusSecId,
                 {
-                  provider: archived.provider,
+                  baseUrl: archived.baseUrl,
                   model: archived.model,
                   channel: archived.channel,
                   cachedAt: archived.cachedAt || archived.updatedAt,
@@ -3501,7 +3426,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
           saveKnowledgeCache(win, cacheKey, {
             ...result,
             scope: effectiveScope,
-            provider: settings.provider,
+            baseUrl: settings.baseUrl,
             model: settings.model,
           });
         }
@@ -3514,7 +3439,7 @@ export function createKnowledgeService({ win, pageWin = win, controller, adapter
             usedAi: result.usedAi,
             fallback: result.fallback,
             failedSections: result.failedSections || [],
-            provider: settings.provider,
+            baseUrl: settings.baseUrl,
             model: settings.model,
             channel: result.channel,
             cachedAt: Date.now(),
