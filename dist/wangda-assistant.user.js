@@ -5586,7 +5586,8 @@ async function collectCourseSubtitles({ win, pageWin = win, scope = 'course', se
 
   const resolveSectionSubtitles = async sec => {
     if (signal?.aborted) return;
-    sec.subtitleChecked = true;
+    let aborted = false;
+    try {
     const isActiveSection = Boolean(sec.active || (activeSec && sec.sectionId === activeSec.sectionId));
     const triedUrls = new Set();
     const failureKinds = [];
@@ -5614,7 +5615,7 @@ async function collectCourseSubtitles({ win, pageWin = win, scope = 'course', se
         sec,
         logFn: log,
       });
-      if (r1.aborted) return;
+      if (r1.aborted) { aborted = true; return; }
       if (r1.triedUrl) triedUrls.add(r1.triedUrl);
       if (r1.skippedDomain) warnings.push(`已跳过非网大域名字幕链接：${sec.title}`);
       if (r1.ok) {
@@ -5768,7 +5769,7 @@ async function collectCourseSubtitles({ win, pageWin = win, scope = 'course', se
     // ===== Path 3: 页面/接口其它可取得的字幕来源 =====
     // 3a. 课程字幕接口 /api/v1/course-study/caption/{courseId}
     const apiRes = await loadCaptionApiOnce();
-    if (signal?.aborted) return;
+    if (signal?.aborted) { aborted = true; return; }
     if (!apiRes.ok) {
       log({
         path: 'caption-api',
@@ -5820,7 +5821,7 @@ async function collectCourseSubtitles({ win, pageWin = win, scope = 'course', se
             sec,
             logFn: log,
           });
-          if (rApi.aborted) return;
+          if (rApi.aborted) { aborted = true; return; }
           if (rApi.triedUrl) triedUrls.add(rApi.triedUrl);
           if (rApi.ok) {
             sec.captionVtt = normalizedApiVtt;
@@ -5905,7 +5906,7 @@ async function collectCourseSubtitles({ win, pageWin = win, scope = 'course', se
             sec,
             logFn: log,
           });
-          if (rDom.aborted) return;
+          if (rDom.aborted) { aborted = true; return; }
           if (rDom.triedUrl) triedUrls.add(rDom.triedUrl);
           if (rDom.ok) {
             sec.cues = rDom.cues;
@@ -5940,6 +5941,9 @@ async function collectCourseSubtitles({ win, pageWin = win, scope = 'course', se
           : failureKinds.includes('fetch-error') ? 'fetch-error'
             : 'no-subtitle';
     sec.subtitleReason = wdKvttBuildSubtitleReason(failureKinds);
+    } finally {
+      if (!aborted && !signal?.aborted) sec.subtitleChecked = true;
+    }
   };
 
   // Run target sections with bounded concurrency <= 2
@@ -7948,7 +7952,7 @@ async function invokeAiChat({
     onStreamProgress,
   });
   let res = await sendOnce(requestedEffort);
-  if (res.status === 400 && requestedEffort) {
+  if ((res.status === 400 || res.status === 422) && requestedEffort && !signal?.aborted) {
     const preClassified = classifyAiHttpError({
       status: res.status,
       bodyText: res.text,
@@ -7957,7 +7961,7 @@ async function invokeAiChat({
       apiKey: settings?.apiKey || '',
       model,
     });
-    if (preClassified.category !== 'invalid_key' && preClassified.category !== 'model_not_found') {
+    if (preClassified.category !== 'invalid_key' && preClassified.category !== 'model_not_found' && preClassified.category !== 'rate_limited') {
       wdKaiNoReasoningEffortCache.add(cacheKey);
       res = await sendOnce(null);
     }
@@ -8868,6 +8872,20 @@ async function summarizeCourseWithAi(courseData, settings, options = {}) {
     : allSections;
   const targetSections = selected.length ? selected : allSections.slice(0, 1);
 
+  if (signal?.aborted) {
+    const zero = buildZeroAiGuide(courseData, { scope, sectionId: targetSectionId, fallbackReason: '已停止本次 AI 分析。' });
+    return {
+      ...zero,
+      usedAi: false,
+      fallback: false,
+      aborted: true,
+      noSubtitle: false,
+      skippedNoSubtitleSections: [],
+      failedSections: [],
+      channel: null,
+    };
+  }
+
   // Short-circuit cleanly when target section(s) have NO AI subtitles at all (0 LLM calls, never crash/hang)
   const targetCaptioned = targetSections.filter(sec => {
     if (sec?.hasSubtitle === false) return false;
@@ -9638,6 +9656,36 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
     return null;
   };
 
+  const extractSingleAiSectionTree = (sourceTree, focusSecId, { provider, model, channel, cachedAt, diagnostics = null, hasAnySubtitle = undefined } = {}, matchSettings = null) => {
+    if (!sourceTree || !focusSecId) return null;
+    const matchedSec = (sourceTree.sections || []).find(s => String(s?.sectionId || 'current') === String(focusSecId));
+    if (!matchedSec || matchedSec.mode !== 'ai' || matchedSec.hasSubtitle === false) return null;
+    if (matchSettings) {
+      const sameProvider = !provider || !matchSettings.provider || provider === matchSettings.provider;
+      const sameModel = !model || !matchSettings.model || model === matchSettings.model;
+      if (!sameProvider || !sameModel) return null;
+    }
+    const singleTree = {
+      ...sourceTree,
+      scope: 'section',
+      scopeLabel: buildScopeLabel('section', [matchedSec]),
+      activeSectionId: focusSecId,
+      mode: 'ai',
+      overview: matchedSec.summary || sourceTree.overview || '',
+      courseKeyPoints: [],
+      noSubtitle: false,
+      sections: [matchedSec],
+      ...(diagnostics ? { subtitleDiagnostics: diagnostics } : {}),
+      ...(typeof hasAnySubtitle === 'boolean' ? { hasAnySubtitle } : {}),
+    };
+    return {
+      tree: singleTree,
+      markdown: buildKnowledgeMarkdown(singleTree),
+      channel: channel || null,
+      cachedAt: cachedAt || null,
+    };
+  };
+
   const findCachedForData = (data, preferredScope = null, sectionId = null, matchSettings = null) => {
     if (!data?.courseId) return null;
     const focusSecId = sectionId || data.activeSectionId;
@@ -9941,35 +9989,26 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
                 courseRoute: archived.route || '',
               };
             }
-            const archivedSec = (archived.tree?.sections || []).find(s => String(s?.sectionId || 'current') === String(focusSecId));
-            const providerMatches = !useAi
-              || ((!archived.provider || !currentSettings.provider || archived.provider === currentSettings.provider)
-                && (!archived.model || !currentSettings.model || archived.model === currentSettings.model));
-            if (archivedSec && archivedSec.mode === 'ai' && archivedSec.hasSubtitle !== false && providerMatches) {
-              const singleTree = {
-                ...archived.tree,
-                scope: 'section',
-                scopeLabel: buildScopeLabel('section', [archivedSec]),
-                activeSectionId: focusSecId,
-                mode: 'ai',
-                overview: archivedSec.summary || archived.tree.overview || '',
-                courseKeyPoints: [],
-                noSubtitle: false,
-                sections: [archivedSec],
-              };
+            const archivedHit = extractSingleAiSectionTree(
+              archived.tree,
+              focusSecId,
+              { provider: archived.provider, model: archived.model, channel: archived.channel, cachedAt: archived.cachedAt || archived.updatedAt },
+              useAi ? currentSettings : null,
+            );
+            if (archivedHit) {
               return {
                 courseData: data,
                 estimates,
-                tree: singleTree,
-                markdown: buildKnowledgeMarkdown(singleTree),
+                tree: archivedHit.tree,
+                markdown: archivedHit.markdown,
                 usedAi: true,
                 fallback: false,
                 noSubtitle: false,
                 skippedNoSubtitleSections: [],
                 failedSections: [],
-                channel: archived.channel || null,
+                channel: archivedHit.channel,
                 fromCache: true,
-                cachedAt: archived.cachedAt || archived.updatedAt,
+                cachedAt: archivedHit.cachedAt,
                 isArchivedView: true,
                 courseRoute: archived.route || '',
               };
@@ -10073,6 +10112,22 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
           section: estimateKnowledgeTokens({ ...data, activeSectionId: focusSecId }, 'section'),
           course: estimateKnowledgeTokens(data, 'course'),
         };
+        if (ac?.signal?.aborted) {
+          const zero = buildZeroAiGuide(data, { scope: effectiveScope, sectionId: focusSecId, fallbackReason: '已停止本次加载。' });
+          return {
+            courseData: data,
+            estimates,
+            ...zero,
+            usedAi: false,
+            fallback: false,
+            aborted: true,
+            noSubtitle: false,
+            skippedNoSubtitleSections: [],
+            failedSections: [],
+            fromCache: false,
+            isArchivedView: false,
+          };
+        }
 
         const currentSettings = loadAiSettings(win, { gmStorage });
         // Instant open from localStorage cache when available (when actively running AI, require model/provider match so model switch takes effect immediately)
@@ -10122,6 +10177,57 @@ function createKnowledgeService({ win, pageWin = win, controller, adapter, gmSto
               cacheKey: cached.key,
               isArchivedView: false,
             };
+          }
+          if (effectiveScope === 'section' && focusSecId && data.courseId) {
+            const matchCfg = useAi ? currentSettings : null;
+            const courseCached = findCachedForData(data, 'course', null, matchCfg);
+            const fallbackHit = (courseCached && extractSingleAiSectionTree(
+              courseCached.hit.tree,
+              focusSecId,
+              {
+                provider: courseCached.hit.provider,
+                model: courseCached.hit.model,
+                channel: courseCached.hit.channel,
+                cachedAt: courseCached.hit.cachedAt,
+                diagnostics: data.subtitleDiagnostics || [],
+                hasAnySubtitle: data.hasAnySubtitle,
+              },
+              matchCfg,
+            )) || (() => {
+              const archived = loadCourseGuideArchive(win, data.courseId, { gmStorage });
+              if (!archived?.tree) return null;
+              return extractSingleAiSectionTree(
+                archived.tree,
+                focusSecId,
+                {
+                  provider: archived.provider,
+                  model: archived.model,
+                  channel: archived.channel,
+                  cachedAt: archived.cachedAt || archived.updatedAt,
+                  diagnostics: data.subtitleDiagnostics || [],
+                  hasAnySubtitle: data.hasAnySubtitle,
+                },
+                matchCfg,
+              );
+            })();
+            if (fallbackHit) {
+              return {
+                courseData: data,
+                estimates,
+                tree: fallbackHit.tree,
+                markdown: fallbackHit.markdown,
+                usedAi: true,
+                fallback: false,
+                noSubtitle: false,
+                skippedNoSubtitleSections: data.skippedNoSubtitleSections || [],
+                failedSections: [],
+                channel: fallbackHit.channel,
+                fromCache: true,
+                cachedAt: fallbackHit.cachedAt,
+                cacheKey: courseCached?.key || null,
+                isArchivedView: false,
+              };
+            }
           }
         }
 
@@ -11450,7 +11556,9 @@ function mountSubjectCourseGuideBadges({ win, getCourseSummary, onOpenCourse } =
           ? WD_PENDING_GUIDE_TOOLTIP
           : '';
 
-      let wrap = mountHost.querySelector(`:scope > span[data-wd-course-guide-wrap="${courseId}"]`);
+      let wrap = Array.from(mountHost.children || []).find(
+        el => el.tagName === 'SPAN' && el.dataset?.wdCourseGuideWrap === courseId,
+      ) || null;
       let btn = wrap?.querySelector('button[data-wd-course-guide]') || null;
       let tip = wrap?.querySelector('.wd-guide-tooltip') || null;
       if (!wrap) {
@@ -15469,6 +15577,15 @@ function createPanel(win, controller, version, knowledge = null) {
         },
       });
       if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
+      if (result?.aborted) {
+        if (!kgLastResult) {
+          kgModal.quickPane.replaceChildren();
+          setKgBanner('已停止加载，可关闭重开或在「更多」中点击「切换本地摘要」重新加载。', 'info');
+        } else {
+          setKgBanner('已停止本次 AI 分析。', 'info');
+        }
+        return;
+      }
       kgLastResult = result;
       if (result.courseData?.courseId) kgViewingCourseId = String(result.courseData.courseId);
       kgLastUsedAi = Boolean(result.usedAi);

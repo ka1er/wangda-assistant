@@ -2097,7 +2097,8 @@ export async function collectCourseSubtitles({ win, pageWin = win, scope = 'cour
 
   const resolveSectionSubtitles = async sec => {
     if (signal?.aborted) return;
-    sec.subtitleChecked = true;
+    let aborted = false;
+    try {
     const isActiveSection = Boolean(sec.active || (activeSec && sec.sectionId === activeSec.sectionId));
     const triedUrls = new Set();
     const failureKinds = [];
@@ -2125,7 +2126,7 @@ export async function collectCourseSubtitles({ win, pageWin = win, scope = 'cour
         sec,
         logFn: log,
       });
-      if (r1.aborted) return;
+      if (r1.aborted) { aborted = true; return; }
       if (r1.triedUrl) triedUrls.add(r1.triedUrl);
       if (r1.skippedDomain) warnings.push(`已跳过非网大域名字幕链接：${sec.title}`);
       if (r1.ok) {
@@ -2279,7 +2280,7 @@ export async function collectCourseSubtitles({ win, pageWin = win, scope = 'cour
     // ===== Path 3: 页面/接口其它可取得的字幕来源 =====
     // 3a. 课程字幕接口 /api/v1/course-study/caption/{courseId}
     const apiRes = await loadCaptionApiOnce();
-    if (signal?.aborted) return;
+    if (signal?.aborted) { aborted = true; return; }
     if (!apiRes.ok) {
       log({
         path: 'caption-api',
@@ -2331,7 +2332,7 @@ export async function collectCourseSubtitles({ win, pageWin = win, scope = 'cour
             sec,
             logFn: log,
           });
-          if (rApi.aborted) return;
+          if (rApi.aborted) { aborted = true; return; }
           if (rApi.triedUrl) triedUrls.add(rApi.triedUrl);
           if (rApi.ok) {
             sec.captionVtt = normalizedApiVtt;
@@ -2416,7 +2417,7 @@ export async function collectCourseSubtitles({ win, pageWin = win, scope = 'cour
             sec,
             logFn: log,
           });
-          if (rDom.aborted) return;
+          if (rDom.aborted) { aborted = true; return; }
           if (rDom.triedUrl) triedUrls.add(rDom.triedUrl);
           if (rDom.ok) {
             sec.cues = rDom.cues;
@@ -2451,6 +2452,9 @@ export async function collectCourseSubtitles({ win, pageWin = win, scope = 'cour
           : failureKinds.includes('fetch-error') ? 'fetch-error'
             : 'no-subtitle';
     sec.subtitleReason = wdKvttBuildSubtitleReason(failureKinds);
+    } finally {
+      if (!aborted && !signal?.aborted) sec.subtitleChecked = true;
+    }
   };
 
   // Run target sections with bounded concurrency <= 2

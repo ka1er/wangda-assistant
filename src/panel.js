@@ -3471,6 +3471,15 @@ export function createPanel(win, controller, version, knowledge = null) {
         },
       });
       if (reqModalSid !== kgModalSessionId || reqSeq !== kgAnalyzeSeq || !kgModal) return;
+      if (result?.aborted) {
+        if (!kgLastResult) {
+          kgModal.quickPane.replaceChildren();
+          setKgBanner('已停止加载，可关闭重开或在「更多」中点击「切换本地摘要」重新加载。', 'info');
+        } else {
+          setKgBanner('已停止本次 AI 分析。', 'info');
+        }
+        return;
+      }
       kgLastResult = result;
       if (result.courseData?.courseId) kgViewingCourseId = String(result.courseData.courseId);
       kgLastUsedAi = Boolean(result.usedAi);

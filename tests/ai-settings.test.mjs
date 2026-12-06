@@ -1682,4 +1682,187 @@ test('OpenAI 协议长对话默认关闭深度思考，遇到 400 不支持扩�
   });
   assert.equal('reasoning_effort' in anthropicPayload, false);
   assert.equal('enable_thinking' in anthropicPayload, false);
+
+  // HTTP 422 校验错误同样自动剥离思考字段并记忆降级
+  const sent422 = [];
+  const settings422 = { ...settings, baseUrl: 'https://strict-422.example.com/v1', model: 'pydantic-v1' };
+  const r422 = await invokeAiChat({
+    settings: settings422,
+    messages: [{ role: 'user', content: 'hi' }],
+    fetchFn: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent422.push(body);
+      if ('enable_thinking' in body || 'reasoning_effort' in body) {
+        return { status: 422, text: async () => '{"detail":[{"loc":["body","enable_thinking"],"msg":"Extra inputs are not permitted"}]}' };
+      }
+      return { status: 200, text: async () => 'data: {"choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n\ndata: [DONE]\n' };
+    },
+  });
+  assert.deepEqual(parseStrictJsonContent(r422.content), { ok: true });
+  assert.equal(sent422.length, 2, 'HTTP 422 应剥离思考字段重试一次');
+
+  // 400 为 invalid_key / model_not_found / rate_limited 时不重试且不污染降级缓存
+  for (const [tag, errJson] of [
+    ['key', '{"error":{"message":"Invalid API key provided"}}'],
+    ['model', '{"error":{"message":"The model does not exist"}}'],
+    ['quota', '{"error":{"message":"Rate limit exceeded / insufficient_quota"}}'],
+  ]) {
+    let tries = 0;
+    await assert.rejects(
+      invokeAiChat({
+        settings: { ...settings, baseUrl: `https://err-${tag}.example.com/v1`, model: `m-${tag}` },
+        messages: [{ role: 'user', content: 'hi' }],
+        fetchFn: async () => { tries += 1; return { status: 400, text: async () => errJson }; },
+      }),
+    );
+    assert.equal(tries, 1, `400 ${tag} 错误不应盲目剥离重试`);
+  }
+
+  // Gemini 协议不注入 OpenAI 思考字段
+  let geminiPayload = null;
+  await invokeAiChat({
+    settings: { provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', apiKey: 'AIza-clean', transport: 'fetch' },
+    messages: [{ role: 'user', content: 'hi' }],
+    fetchFn: async (_url, init) => {
+      geminiPayload = JSON.parse(init.body);
+      return { status: 200, text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }) };
+    },
+  });
+  assert.equal('reasoning_effort' in geminiPayload, false);
+  assert.equal('enable_thinking' in geminiPayload, false);
+});
+
+test('发版回归：VTT 抓取中止不污染已有归档或锁死字幕态，且实时单视频页可无缝复用全课/持久 AI 归档', async () => {
+  const dom = new JSDOM(`
+    <!doctype html><body>
+      <div class="course-side-title-row"><span class="text-overflow" title="发版回归课">发版回归课</span></div>
+      <div class="chapter-list chapter-all"><ul><li>
+        <div class="list-title">第一章</div>
+        <dl class="focus" id="D1show-sectionssec-r1" data-courseId="c-reg" data-resourceId="att-r1"><dt><span class="qcontent" title="1. 第一节">1</span></dt></dl>
+        <dl id="D1show-sectionssec-r2" data-courseId="c-reg" data-resourceId="att-r2"><dt><span class="qcontent" title="2. 第二节">2</span></dt></dl>
+      </li></ul></div>
+      <video></video>
+    </body>
+  `, { url: 'https://wangda.chinamobile.com/#/study/course/detail/c-reg/6' });
+  const win = dom.window;
+  try {
+    const vttText = 'WEBVTT\n\n00:00:00.000 --> 00:00:25.000\nSA核心网采用服务化架构支持网络切片与UPF下沉。\n';
+    win.app = {
+      _modules: {
+        'study/course/detail--c-reg': {
+          store: {
+            models: {
+              course: {
+                data: {
+                  id: 'c-reg',
+                  name: '发版回归课',
+                  courseChapters: [{
+                    name: '第一章',
+                    courseChapterSections: [
+                      { id: 'sec-r1', name: '1. 第一节', attachmentId: 'att-r1' },
+                      { id: 'sec-r2', name: '2. 第二节', attachmentId: 'att-r2' },
+                    ],
+                  }],
+                },
+              },
+              trackList: {
+                data: [
+                  { attachmentId: 'att-r1', captionVtt: 'https://wangda.chinamobile.com/vtt/r1.vtt' },
+                  { attachmentId: 'att-r2', captionVtt: 'https://wangda.chinamobile.com/vtt/r2.vtt' },
+                ],
+              },
+            },
+          },
+        },
+      },
+    };
+    let holdVtt = false;
+    let releaseVtt = null;
+    let llmCalls = 0;
+    const gmMem = new Map();
+    const gmStorage = { get: k => gmMem.get(k), set: (k, v) => gmMem.set(k, v) };
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('.vtt')) {
+        if (holdVtt) {
+          holdVtt = false;
+          return new Promise((resolve, reject) => {
+            init.signal?.addEventListener?.('abort', () => { const e = new Error('aborted'); e.name = 'AbortError'; reject(e); }, { once: true });
+            releaseVtt = () => resolve({ ok: true, status: 200, text: async () => vttText });
+          });
+        }
+        return { ok: true, status: 200, text: async () => vttText };
+      }
+      llmCalls += 1;
+      const bodyStr = JSON.stringify({
+        summary: 'AI精读：SA服务化架构与UPF下沉要点。',
+        outline: [{ name: '架构核心', points: [{ text: 'SA核心网支持切片与UPF下沉。', segId: 'S01' }] }],
+        glossary: [{ term: 'UPF', definition: '用户面功能节点', segId: 'S01' }],
+      });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `data: ${JSON.stringify({ choices: [{ delta: { content: bodyStr } }] })}\n\ndata: [DONE]\n`,
+      };
+    };
+    saveAiSettings(win, {
+      provider: 'custom',
+      baseUrl: 'https://reg.example.com/v1',
+      model: 'demo-flash',
+      apiKey: 'sk-reg-test',
+      transport: 'fetch',
+      autoGenerateOnLearn: true,
+    }, { gmStorage });
+
+    const svc = createKnowledgeService({ win, pageWin: win, fetchFn: fakeFetch, gmStorage });
+
+    // 1. 先正常捕获一次全课自动 AI 精读（scope: 'course'）并写入归档
+    const cap = await svc.captureCurrentCourse({ triggerAutoAi: true });
+    assert.equal(cap?.status, 'ai');
+    assert.ok(llmCalls >= 2, '两节自动精读应至少调用 2 次 LLM');
+
+    // 2. 在 VTT 抓取阶段中途 abort（模拟点停止或快切视频），绝不能把已有 AI 归档覆盖为 no-subtitle，也不能置 subtitleChecked=true
+    holdVtt = true;
+    const pendingAbort = svc.analyze({ scope: 'section', sectionId: 'sec-r1', useAi: true, forceRefresh: true });
+    await new Promise(r => setImmediate(r));
+    svc.abort();
+    releaseVtt?.();
+    const abortRes = await pendingAbort;
+    assert.equal(abortRes.aborted, true, 'VTT 抓取阶段取消必须返回 aborted: true');
+    assert.equal(abortRes.noSubtitle, false, '中止加载不得误判为无字幕');
+    const secR1 = abortRes.courseData.sections.find(s => s.sectionId === 'sec-r1');
+    assert.equal(Boolean(secR1?.subtitleChecked), false, '被中止的课节不得标为 subtitleChecked=true');
+    assert.equal(svc.loadCourseArchive('c-reg')?.status, 'ai', 'VTT 中止绝不能覆盖原有 AI 归档');
+
+    // 3. 实时课程页清空单节 LRU 后打开单视频（scope: 'section'），应直接回退命中 GM 持久 AI 归档（0 次 LLM 请求）
+    svc.clearCache();
+    const beforeReopenCalls = llmCalls;
+    const liveOpen = await svc.analyze({ scope: 'section', sectionId: 'sec-r1', useAi: false, preferCacheOnOpen: true });
+    assert.equal(liveOpen.usedAi, true, '实时单视频页应回退复用持久/全课 AI 归档');
+    assert.equal(liveOpen.fromCache, true);
+    assert.equal(liveOpen.tree.sections.length, 1);
+    assert.equal(liveOpen.tree.sections[0].sectionId, 'sec-r1');
+    assert.equal(llmCalls, beforeReopenCalls, '回退命中 AI 归档不得重复扣 LLM Token');
+
+    // 4. 点「解读当前视频」（同模型）同样直接复用归档；换模型后则按新模型重新请求
+    const liveAiSame = await svc.analyze({ scope: 'section', sectionId: 'sec-r1', useAi: true, forceRefresh: false });
+    assert.equal(liveAiSame.usedAi, true);
+    assert.equal(liveAiSame.fromCache, true);
+    assert.equal(llmCalls, beforeReopenCalls);
+
+    saveAiSettings(win, {
+      provider: 'custom',
+      baseUrl: 'https://reg.example.com/v1',
+      model: 'demo-flash-v2',
+      apiKey: 'sk-reg-test',
+      transport: 'fetch',
+      autoGenerateOnLearn: true,
+    }, { gmStorage });
+    const liveAiNewModel = await svc.analyze({ scope: 'section', sectionId: 'sec-r1', useAi: true, forceRefresh: false });
+    assert.equal(liveAiNewModel.usedAi, true);
+    assert.equal(liveAiNewModel.fromCache, false, '切换模型后不得误命中旧模型持久归档');
+    assert.equal(llmCalls, beforeReopenCalls + 1);
+  } finally {
+    dom.window.close();
+  }
 });

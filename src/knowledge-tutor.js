@@ -1209,7 +1209,9 @@ export function mountSubjectCourseGuideBadges({ win, getCourseSummary, onOpenCou
           ? WD_PENDING_GUIDE_TOOLTIP
           : '';
 
-      let wrap = mountHost.querySelector(`:scope > span[data-wd-course-guide-wrap="${courseId}"]`);
+      let wrap = Array.from(mountHost.children || []).find(
+        el => el.tagName === 'SPAN' && el.dataset?.wdCourseGuideWrap === courseId,
+      ) || null;
       let btn = wrap?.querySelector('button[data-wd-course-guide]') || null;
       let tip = wrap?.querySelector('.wd-guide-tooltip') || null;
       if (!wrap) {
