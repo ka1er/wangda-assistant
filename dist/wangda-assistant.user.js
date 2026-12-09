@@ -12704,10 +12704,14 @@ function createPanel(win, controller, version, knowledge = null) {
   const guidesPane = element('div', '', body); guidesPane.className = 'panel-pane'; guidesPane.dataset.panelPane = 'guides'; guidesPane.hidden = true;
   const guidesLiveCard = element('div', '', guidesPane); guidesLiveCard.className = 'guides-live-card'; guidesLiveCard.dataset.guidesLiveCard = '';
   const guidesLiveInfo = element('div', '', guidesLiveCard); guidesLiveInfo.className = 'guides-live-info';
-  const guidesLiveLabel = element('span', '当前页面视频', guidesLiveInfo); guidesLiveLabel.className = 'guides-live-label';
+  element('span', '当前页面视频', guidesLiveInfo).className = 'guides-live-label';
   const guidesLiveTitle = element('span', '打开当前视频讲义', guidesLiveInfo); guidesLiveTitle.className = 'guides-live-title';
-  const guideTrigger = button('knowledge-open', '打开讲义', guidesLiveCard, () => openKnowledgeModal(), false);
+  const guideTrigger = button('knowledge-open', '打开讲义', guidesLiveCard, () => {
+    if (getLiveCourseId()) return openKnowledgeModal();
+  }, false);
   guideTrigger.className = 'soft';
+  const guidesPageHint = element('p', '进入课程视频后，可在这里打开当前讲义。', guidesPane);
+  guidesPageHint.className = 'muted';
   const guidesHeadRow = element('div', '', guidesPane); guidesHeadRow.className = 'headline';
   element('h2', '课程讲义库', guidesHeadRow);
   const guidesCountTag = element('small', '', guidesHeadRow); guidesCountTag.className = 'muted'; guidesCountTag.dataset.guidesCount = '';
@@ -13537,7 +13541,7 @@ function createPanel(win, controller, version, knowledge = null) {
 
   const getLiveCourseId = () => kg.getCurrentRouteCourseId?.() || null;
 
-  const resolveCourseGuideBadgeState = (courseId, { isLive = false } = {}) => {
+  const resolveCourseGuideBadgeState = courseId => {
     const cid = courseId ? String(courseId) : '';
     const summary = cid ? (kg.getCourseArchiveSummary?.(cid) || null) : null;
     if (summary?.status === 'no-subtitle') {
@@ -13549,7 +13553,7 @@ function createPanel(win, controller, version, knowledge = null) {
     if (summary?.status === 'local') {
       return { state: 'local', enabled: true, label: 'AI 讲义', tooltip: '', title: '已有本地讲义留底，点击直接回溯', summary };
     }
-    if (isLive) {
+    if (cid && cid === getLiveCourseId()) {
       return { state: 'live', enabled: true, label: 'AI 讲义', tooltip: '', title: '打开当前视频 AI 讲义', summary: null };
     }
     return { state: 'pending', enabled: false, label: 'AI 讲义', tooltip: WD_PENDING_GUIDE_TOOLTIP, summary: null };
@@ -13580,9 +13584,9 @@ function createPanel(win, controller, version, knowledge = null) {
     return { wrap, btn, tip };
   };
 
-  const updateCourseGuideBadge = (badge, courseId, { isLive = false } = {}) => {
+  const updateCourseGuideBadge = (badge, courseId) => {
     if (!badge) return;
-    const info = resolveCourseGuideBadgeState(courseId, { isLive });
+    const info = resolveCourseGuideBadgeState(courseId);
     const cidStr = courseId ? String(courseId) : '';
     badge.btn.dataset.courseGuideBtn = cidStr;
     badge.btn.dataset.guideCourseId = cidStr;
@@ -13611,15 +13615,13 @@ function createPanel(win, controller, version, knowledge = null) {
 
   const renderGuidesPane = () => {
     const liveCid = getLiveCourseId();
-    const activeTask = latest.tasks.find(t => t.id === latest.activeTaskId);
-    const liveCourseObj = liveCid
-      ? latest.tasks.flatMap(t => t.courses || []).find(c => String(c.id) === String(liveCid))
-      : (activeTask?.courses.find(c => c.id === latest.currentCourseId) || null);
-    const liveTitle = liveCourseObj?.title || (liveCid ? '当前正在观看的视频' : '打开当前视频讲义');
-    guidesLiveLabel.textContent = liveCid ? '当前页面视频' : '当前视频';
-    guidesLiveTitle.textContent = liveTitle;
-    guidesLiveTitle.title = liveTitle;
-    guidesLiveCard.hidden = false;
+    guidesLiveCard.hidden = !liveCid;
+    guidesPageHint.hidden = Boolean(liveCid);
+    if (liveCid) {
+      const course = latest.tasks.flatMap(task => task.courses).find(item => item.id === liveCid);
+      guidesLiveTitle.textContent = course?.title || '当前正在观看的视频';
+      guidesLiveTitle.title = guidesLiveTitle.textContent;
+    }
 
     const allArchives = typeof kg.listArchives === 'function' ? (kg.listArchives() || []) : [];
     const q = guidesFilter.value.trim().toLocaleLowerCase();
@@ -13630,7 +13632,7 @@ function createPanel(win, controller, version, knowledge = null) {
     guidesFilter.hidden = allArchives.length < 2;
     guidesList.replaceChildren();
     if (!allArchives.length) {
-      element('p', '尚未沉淀历史讲义。学习任意课程时，助手将自动留底原字幕与本地讲义（0 token），方便随时回看。', guidesList).className = 'muted';
+      element('p', '还没有历史讲义。已保存的课程讲义会出现在这里。', guidesList).className = 'muted';
       return;
     }
     if (!filtered.length) {
@@ -13659,7 +13661,7 @@ function createPanel(win, controller, version, knowledge = null) {
         element('span', `错题 ${item.wrongCount}`, meta).className = 'guide-wrong-tag';
       }
       const badge = createCourseGuideBadge(row);
-      updateCourseGuideBadge(badge, item.courseId, { isLive: Boolean(liveCid && String(liveCid) === String(item.courseId)) });
+      updateCourseGuideBadge(badge, item.courseId);
     }
   };
   let kgPendingQuestion = null;
@@ -14296,9 +14298,7 @@ function createPanel(win, controller, version, knowledge = null) {
 
       if (isNoSub) {
         const noSubBox = element('div', '', card); noSubBox.className = 'kg-nosub-box'; noSubBox.dataset.kgNoSubtitle = sec.sectionId || 'current';
-        element('strong', '本课无字幕', noSubBox);
-        const detailReason = String(sec.subtitleReason || '该课节没有可用的 AI 字幕，因此无法生成时间轴导览、AI 问答与出题。').replace(/^本课无字幕[：:]\s*/u, '');
-        element('div', detailReason, noSubBox);
+        element('p', '这节课没有可用字幕。可以继续观看课程，或切换到有字幕的课节查看讲义。', noSubBox);
         if (sec.mode !== 'highlight') continue;
       }
 
@@ -14602,12 +14602,11 @@ function createPanel(win, controller, version, knowledge = null) {
     if (!kgModal) return;
     const logs = kgLastResult?.courseData?.subtitleDiagnostics || kgLastResult?.tree?.subtitleDiagnostics || [];
     const hasLogs = logs.length > 0;
-    const failCount = logs.filter(item => !item.ok).length;
-    const okCount = logs.length - failCount;
+    const allFailed = hasLogs && logs.every(item => !item.ok);
     kgModal.subDiagWrap.hidden = !hasLogs;
     kgModal.subDiagPre.textContent = hasLogs ? formatSubtitleDiagnosticsText(logs) : '';
-    kgModal.metaSummary.textContent = hasLogs && okCount === 0
-      ? `字幕 ${logs.length} 路未命中 ⓘ`
+    kgModal.metaSummary.textContent = allFailed
+      ? '字幕诊断 ⓘ'
       : '用量 ⓘ';
   };
 
@@ -15540,9 +15539,6 @@ function createPanel(win, controller, version, knowledge = null) {
       kgModal.estimateBar.replaceChildren();
       if (result.estimates?.section) element('div', `当前视频预估：${result.estimates.section.summaryText}`, kgModal.estimateBar);
       const notices = [];
-      if (isViewNoSubtitle) {
-        notices.push('本课无字幕 · 已禁用 AI 分析、问答与出题');
-      }
       if (result.tree?.skippedSummary && !notices.includes(result.tree.skippedSummary)) notices.push(result.tree.skippedSummary);
       if (result.tree?.warnings?.length) {
         for (const w of result.tree.warnings.slice(0, 2)) {
@@ -15622,6 +15618,9 @@ function createPanel(win, controller, version, knowledge = null) {
   const eligible = task => task.courses.filter(course => course.selected && (task.scope === 'all' || course.required));
   const isDone = (task, id) => Boolean(task?.done.includes(id) && !task.recheck?.includes(id));
   const counts = task => { const selected = eligible(task); return { selected: selected.length, done: selected.filter(course => isDone(task, course.id)).length, skipped: selected.filter(course => task.skipped.includes(course.id)).length }; };
+  const allCoursesFinished = (courses, task) => courses.length > 0 && courses.every(course =>
+    !task?.recheck?.includes(course.id) && !task?.skipped.includes(course.id) &&
+    (course.status === 'completed' || isDone(task, course.id)));
   const completeTask = isTaskComplete;
   const currentTask = (task, state = latest) => {
     if (!task?.subject || task.id !== state.activeTaskId || completeTask(task) || ['complete', 'preparing'].includes(state.status)) return false;
@@ -15766,10 +15765,7 @@ function createPanel(win, controller, version, knowledge = null) {
       row.input.disabled = latest.unavailable || ['running', 'preparing'].includes(latest.status) || Boolean(item?.scope === 'required' && !course.required);
       row.input.dataset.legacyDisabled = String(Boolean(item?.scope === 'required' && !course.required));
       if (row.retry) row.retry.hidden = !skipped;
-      if (row.guideBadge) {
-        const liveCid = getLiveCourseId();
-        updateCourseGuideBadge(row.guideBadge, course.id, { isLive: Boolean((liveCid && String(liveCid) === String(course.id)) || current) });
-      }
+      if (row.guideBadge) updateCourseGuideBadge(row.guideBadge, course.id);
       const container = done && !skipped ? view.completeList : view.pending;
       if (row.label.parentNode !== container) container.append(row.label);
       if (done && !skipped) completedCount += 1;
@@ -15781,6 +15777,10 @@ function createPanel(win, controller, version, knowledge = null) {
     view.selection.textContent = query && hiddenSelectedCount
       ? `已选 ${selectedCount}/${courses.length} 门（含 ${hiddenSelectedCount} 门未显示）`
       : `已选 ${selectedCount}/${courses.length} 门`;
+    if (!selectedCount && courses.length && completedCount === courses.length) {
+      view.selection.textContent += '，全部已学完，可展开已完成课程勾选复学。';
+    }
+    if (!item) addDraftButton.textContent = selectedCount ? '加入队列' : '仅保存清单';
     if (selectedCount > 0 && view.selectionNotice) { view.selectionNotice.textContent = ''; view.selectionNotice.hidden = true; }
     view.completed.hidden = completedCount === 0; view.summary.textContent = `已完成课程（${completedCount}）`;
     if (query && matchedCompleted) view.completed.open = true;
@@ -15870,7 +15870,8 @@ function createPanel(win, controller, version, knowledge = null) {
       const prioLabel = !completed && sortable.length >= 2 ? `优先级 ${priorityIndex + 1}` : '';
       let summaryRest = '';
       if (!item.subject) summaryRest = '尚未读取专区，请移出后重新添加';
-      else if (!total.selected) summaryRest = '尚未选择课程';
+      else if (!total.selected) summaryRest = allCoursesFinished(item.courses, item)
+        ? `${item.courses.length} 门均已学完` : '尚未选择课程';
       else if (completed) summaryRest = `已完成 ${total.selected} 门`;
       else if (current) summaryRest = `${executionLabel(item)} · 完成 ${total.done}/${total.selected} 门${issues.length ? `（${issues.join('，')}）` : ''}`;
       else if (issues.length) summaryRest = `完成 ${total.done}/${total.selected} 门（${issues.join('，')}）`;
@@ -15884,7 +15885,7 @@ function createPanel(win, controller, version, knowledge = null) {
       view.currentTime.textContent = current ? playbackText(playbackFor(item, state.currentCourseId)) : ''; view.currentTime.hidden = !view.currentTime.textContent;
       if (current && state.currentCourseId) {
         view.currentGuide.wrap.hidden = false;
-        updateCourseGuideBadge(view.currentGuide, state.currentCourseId, { isLive: true });
+        updateCourseGuideBadge(view.currentGuide, state.currentCourseId);
       } else {
         view.currentGuide.wrap.hidden = true;
       }

@@ -89,6 +89,21 @@ function createModalFixture({ fetchFn = null, withSubtitles = true } = {}) {
   return { dom, win, root, panel, kg, openModal };
 }
 
+test('专题页隐藏当前讲义入口，仍可从历史归档打开讲义', async () => {
+  const { dom, root, panel, openModal } = createModalFixture();
+  try {
+    root.querySelector('[data-action="panel-tab-guides"]').click();
+    assert.equal(root.querySelector('[data-guides-live-card]').hidden, true);
+    root.querySelector('[data-action="knowledge-open"]').click();
+    assert.equal(root.querySelector('[data-knowledge-modal]'), null);
+    const modal = await openModal();
+    assert.equal(modal.querySelector('[data-kg-title]').textContent, '精修验收演示课');
+  } finally {
+    panel.destroy();
+    dom.window.close();
+  }
+});
+
 test('清空 API Key 与清空问答记录支持 6 秒撤销 Toast 恢复原值', async () => {
   const { dom, win, root, panel, openModal } = createModalFixture();
   try {
@@ -472,6 +487,7 @@ test('纯单视频 AI 讲义交互：默认仅解读当前视频、不展示全�
   ];
   let releasePending = null;
   const mockKg = {
+    getCurrentRouteCourseId: () => 'c-multi',
     getSettings: () => ({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-ok', transport: 'auto' }),
     saveSettings: s => ({ ok: true, settings: s }),
     clearApiKey: () => ({ ok: true }),

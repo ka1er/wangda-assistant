@@ -40,6 +40,27 @@ function setup() {
   subject(); return { w, c, a, page, subject, search, course, complete, elapse, advance, collect, panel, root, click, change, add, close };
 }
 
+test('零门选中时仅保存清单，队列区分全已学完与尚未选课', async () => {
+  const f = setup();
+  try {
+    f.panel.open();
+    for (const [id, status, summary] of [
+      ['finished', '已完成', '1 门均已学完'],
+      ['pending', '未开始', '尚未选择课程'],
+    ]) {
+      await f.add(id, [['a', status, true]]);
+      await f.click('select-none-draft');
+      const draft = f.root.querySelector('[data-draft]');
+      assert.equal(draft.textContent.includes('全部已学完'), status === '已完成');
+      assert.equal(draft.querySelector('[data-action="add-draft"]').textContent, '仅保存清单');
+      await f.click('add-draft');
+      const task = f.c.getState().tasks.find(t => t.subject.id === id);
+      assert.ok(f.root.querySelector(`[data-task-id="${task.id}"]`).textContent.includes(summary));
+      assert.equal(f.root.querySelector('[data-action="run-toggle"]').disabled, true);
+    }
+  } finally { f.close(); }
+});
+
 for (const [layout, label, count, status] of [['grid', '图卡', 13, 'unknown'], ['list', '列表', 6, 'completed']]) {
   test(`专题目录${label}可直接读取、搜索进入、入队刷新并保留课程路由`, async () => {
     const html = readFileSync(new URL(`./fixtures/subjects/catalog-${layout}.html`, import.meta.url), 'utf8');

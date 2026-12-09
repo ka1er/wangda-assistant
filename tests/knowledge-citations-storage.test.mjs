@@ -551,6 +551,7 @@ test('点引用先原地标黄展开原文与前后邻段再分离跳播，未�
     };
 
     const mockKnowledge = {
+      getCurrentRouteCourseId: () => 'c-ui',
       providers: [],
       privacyNotice: '安全说明',
       getSettings: () => loadAiSettings(win),

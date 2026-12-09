@@ -1194,8 +1194,8 @@ test('无字幕容错场景 1（字幕缺失）：不崩溃不卡加载，完整
     // Not stuck on loading; explicitly classified as 本课无字幕
     assert.equal(modal.querySelector('[data-kg-mode]').textContent, '本课无字幕');
     assert.equal(modal.querySelector('[data-kg-mode]').dataset.tone, 'nosub');
-    assert.match(modal.querySelector('[data-kg-no-subtitle]').textContent, /本课无字幕.*无可用 AI 字幕/su);
-    assert.match(modal.querySelector('[data-kg-banner]').textContent, /本课无字幕/u);
+    assert.match(modal.querySelector('[data-kg-no-subtitle]').textContent, /没有可用字幕.*继续观看课程/su);
+    assert.doesNotMatch(modal.querySelector('[data-kg-banner]').textContent, /本课无字幕/u);
 
     // Dependent buttons & Q&A input disabled / greyed out
     assert.equal(modal.querySelector('[data-action="kg-ai-section"]').disabled, true);
@@ -2485,6 +2485,7 @@ test('AI 提示词同步整改与硬截断残句防御：规范化层与前端�
       ],
     };
     const mockKnowledge = {
+      getCurrentRouteCourseId: () => 'c-guard',
       providers: [],
       privacyNotice: WD_AI_PRIVACY_NOTICE,
       getSettings: () => ({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', transport: 'auto', apiKey: 'sk-x' }),
