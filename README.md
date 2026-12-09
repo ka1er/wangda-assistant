@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>当前版本：</strong><code>v0.2.0-beta.5</code>（<code>Pre-release</code>） ·
+  <strong>当前版本：</strong><code>v0.2.0-beta.6</code>（<code>Pre-release</code>） ·
   <a href="#版本与安装">安装脚本</a> ·
   <a href="#核心能力">核心能力</a> ·
   <a href="#专题学习清单前台顺播">专题清单</a> ·
@@ -17,7 +17,7 @@
 
 > **定位与边界声明**：非中移官方工具，与网大平台无关。仅用于个人学习辅助；不提供自动静音、定时挂机、后台续播或绕过考试/测验的能力，不代替人工完成必修课程，不绕过平台规则。请遵守所在单位与平台规定。
 >
-> 当前版本为 `0.2.0-beta.5`（正式版 `v0.2.0` 实测稳定后发布），实际版本以脚本头部 `@version` 为准；自动化测试基于合成页面，真实账号完整体验仍在持续核验。
+> 当前版本为 `0.2.0-beta.6`（正式版 `v0.2.0` 实测稳定后发布），实际版本以脚本头部 `@version` 为准；自动化测试基于合成页面，真实账号完整体验仍在持续核验。
 
 ## 工作机制
 
@@ -36,7 +36,7 @@
 
 ## 版本与安装
 
-- **最新脚本（`main`）**：[wangda-assistant.user.js](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js)（当前 `0.2.0-beta.5`）
+- **最新脚本（`main`）**：[wangda-assistant.user.js](https://raw.githubusercontent.com/ka1er/wangda-assistant/refs/heads/main/dist/wangda-assistant.user.js)（当前 `0.2.0-beta.6`）
 - **历史与稳定快照**：[GitHub Releases](https://github.com/ka1er/wangda-assistant/releases)
 
 仓库统一维护单主干 `main`，测试版通过 GitHub `Pre-release` 发布，实测稳定后发布正式版 `Latest`（规则见 [RELEASING.md](./RELEASING.md)）。已安装版本可在篡改猴脚本列表或助手设置页查看。
