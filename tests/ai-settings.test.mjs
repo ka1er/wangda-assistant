@@ -101,8 +101,15 @@ test('按 Base URL 自动识别协议并支持手动覆盖，多协议端点构�
 
   // Loopback helper for optional API Key on local models
   assert.equal(isLoopbackAiBaseUrl('http://127.0.0.1:11434/v1'), true);
+  assert.equal(isLoopbackAiBaseUrl('http://127.0.1.1:11434/v1'), true);
   assert.equal(isLoopbackAiBaseUrl('http://localhost:1234/v1'), true);
+  assert.equal(isLoopbackAiBaseUrl('http://api.localhost:1234/v1'), true);
+  assert.equal(isLoopbackAiBaseUrl('http://100.64.0.1:8080/v1'), false);
+  assert.equal(isLoopbackAiBaseUrl('http://192.168.1.20:8080/v1'), false);
+  assert.equal(isLoopbackAiBaseUrl('http://gateway.local:8080/v1'), false);
   assert.equal(isLoopbackAiBaseUrl('https://api.openai.com/v1'), false);
+  assert.equal(hasAiAuthConfigured({ baseUrl: 'http://100.64.0.1:8080/v1', apiKey: '' }), false);
+  assert.equal(hasAiAuthConfigured({ baseUrl: 'http://100.64.0.1:8080/v1', apiKey: 'sk-private' }), true);
 
   // Models URL normalization
   assert.equal(buildModelsUrl('https://api.deepseek.com/v1', 'openai'), 'https://api.deepseek.com/v1/models');

@@ -8023,7 +8023,7 @@ async function fetchAiModels(settings = {}, options = {}) {
       category: 'config_error',
       label: '配置不完整',
       message: '请先填写 Base URL 再获取模型列表',
-      hint: '请填写完整的 https:// 接口地址（例如 https://api.openai.com/v1）。',
+      hint: '请填写完整的 https:// 接口地址（本机、内网或 Tailscale 服务支持 http://）。',
       latencyMs: 0,
     };
   }
