@@ -6919,8 +6919,34 @@ function redactAiSecret(text, apiKey = '') {
   return out;
 }
 
+function wdKaiParseIpv4(hostname) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(String(hostname || ''));
+  if (!m) return null;
+  const octets = m.slice(1).map(Number);
+  return octets.every(n => n >= 0 && n <= 255) ? octets : null;
+}
+
 function wdKaiIsLoopbackHost(hostname) {
-  return ['127.0.0.1', 'localhost', '[::1]'].includes(String(hostname || '').toLowerCase());
+  const host = String(hostname || '').toLowerCase();
+  if (host === 'localhost' || host === '[::1]' || (host.endsWith('.localhost') && !host.startsWith('.'))) {
+    return true;
+  }
+  const octets = wdKaiParseIpv4(host);
+  return Boolean(octets && octets[0] === 127);
+}
+
+function wdKaiIsPrivateHttpHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (wdKaiIsLoopbackHost(host)) return true;
+  if ((host.endsWith('.local') || host.endsWith('.ts.net')) && !host.startsWith('.')) return true;
+  if (/^\[f[cd][0-9a-f]{2}:/u.test(host)) return true;
+  const octets = wdKaiParseIpv4(host);
+  if (!octets) return false;
+  const [a, b] = octets;
+  return a === 10
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127);
 }
 
 function isLoopbackAiBaseUrl(baseUrl) {
@@ -6957,9 +6983,9 @@ function normalizeAiBaseUrl(baseUrl) {
   } catch {
     throw new Error('Base URL 格式非法，请以 https:// 开头');
   }
-  const isLoopback = wdKaiIsLoopbackHost(url.hostname);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
-    throw new Error('Base URL 仅支持 https://（或本机 http://127.0.0.1 / localhost）');
+  const allowHttp = wdKaiIsPrivateHttpHost(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && allowHttp)) {
+    throw new Error('Base URL 仅支持 https://（或本机 / 内网 / Tailscale 的 http://）');
   }
   return url;
 }
@@ -8011,7 +8037,7 @@ async function fetchAiModels(settings = {}, options = {}) {
       category: 'config_error',
       label: '地址非法',
       message: err?.message || 'Base URL 格式非法',
-      hint: '请以 https:// 开头（本机回环支持 http://127.0.0.1 或 localhost）。',
+      hint: '请以 https:// 开头（本机回环、局域网私网与 Tailscale 网段支持 http://）。',
       latencyMs: 0,
     };
   }
@@ -8120,7 +8146,7 @@ async function testAiConnection(settings = {}, options = {}) {
       model,
       latencyMs: 0,
       message: '请先填写 Base URL',
-      hint: '请填写完整的 https:// 接口地址（或本机 http://127.0.0.1 / localhost）。',
+      hint: '请填写完整的 https:// 接口地址（本机、内网或 Tailscale 服务支持 http://）。',
     };
   }
   try {
@@ -8135,7 +8161,7 @@ async function testAiConnection(settings = {}, options = {}) {
       model,
       latencyMs: 0,
       message: err?.message || 'Base URL 格式非法',
-      hint: '请检查地址协议（仅支持 https:// 或本机回环）。',
+      hint: '请检查地址协议（仅支持 https://，或本机 / 内网 / Tailscale 的 http://）。',
     };
   }
   if (!hasAiAuthConfigured({ ...settings, apiKey })) {

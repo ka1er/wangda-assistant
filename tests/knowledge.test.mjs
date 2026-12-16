@@ -286,7 +286,25 @@ test('AI Key 与配置优先存 GM_setValue 隔离存储，无 GM 时降级 loca
     assert.equal(buildChatCompletionsUrl('https://api.deepseek.com/v1'), 'https://api.deepseek.com/v1/chat/completions');
     assert.equal(buildChatCompletionsUrl('https://relay.example.com/v1/chat/completions/'), 'https://relay.example.com/v1/chat/completions');
     assert.equal(buildChatCompletionsUrl('http://127.0.0.1:11434/v1'), 'http://127.0.0.1:11434/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://localhost:11434/v1'), 'http://localhost:11434/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://100.91.3.20:3425/v1'), 'http://100.91.3.20:3425/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://100.64.0.1:3425/v1'), 'http://100.64.0.1:3425/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://100.127.255.254:3425/v1'), 'http://100.127.255.254:3425/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://192.168.1.20:8080/v1'), 'http://192.168.1.20:8080/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://10.0.0.8:3000/v1'), 'http://10.0.0.8:3000/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://172.16.0.2:3000/v1'), 'http://172.16.0.2:3000/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://172.31.255.1:3000/v1'), 'http://172.31.255.1:3000/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://mac-mini.local:3425/v1'), 'http://mac-mini.local:3425/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://mac-mini.tailnet.ts.net:3425/v1'), 'http://mac-mini.tailnet.ts.net:3425/v1/chat/completions');
+    assert.equal(buildChatCompletionsUrl('http://[fd7a:115c:a1e0::1]:3425/v1'), 'http://[fd7a:115c:a1e0::1]:3425/v1/chat/completions');
     assert.throws(() => buildChatCompletionsUrl('http://remote-insecure.example.com/v1'), /仅支持 https/u);
+    assert.throws(() => buildChatCompletionsUrl('http://8.8.8.8:8080/v1'), /仅支持 https/u);
+    assert.throws(() => buildChatCompletionsUrl('http://100.63.255.254:3425/v1'), /仅支持 https/u);
+    assert.throws(() => buildChatCompletionsUrl('http://100.128.0.1:3425/v1'), /仅支持 https/u);
+    assert.throws(() => buildChatCompletionsUrl('http://172.15.0.1:3000/v1'), /仅支持 https/u);
+    assert.throws(() => buildChatCompletionsUrl('http://172.32.0.1:3000/v1'), /仅支持 https/u);
+    assert.throws(() => buildChatCompletionsUrl('http://169.254.169.254/v1'), /仅支持 https/u);
+    assert.throws(() => buildChatCompletionsUrl('http://.local/v1'), /仅支持 https/u);
     assert.throws(() => buildChatCompletionsUrl('javascript:alert(1)'), /仅支持 https/u);
   } finally {
     dom.window.close();
